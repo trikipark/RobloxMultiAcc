@@ -6,6 +6,7 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - Lists running clients (RAM, uptime, priority) and lets you close or tile them.
 - Accounts = a browser profile signed in to Roblox + a game to join. **Launch** opens the game in that profile.
 - Auto-rejoin when a client closes or disconnects.
+- Closes each account's browser window once its game has opened (checkbox next to the auto-rejoin row), so your desktop stays tidy.
 - If the game page opens but Roblox doesn't start, it refreshes the page (F5) after 12 s, up to twice.
 
 It does not inject into or modify Roblox, and it does not touch Roblox's human-verification prompts.

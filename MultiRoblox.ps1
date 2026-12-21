@@ -18,13 +18,14 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
-                       RefreshSec = 12; RefreshTries = 2 }   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
+                       RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true }   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
 $script:Bindings   = @{}   # account name -> @{ Pid; At }
 $script:Pending    = New-Object System.Collections.ArrayList   # @{ Name; Time; Hinted } launches waiting for a client
 $script:Queue      = New-Object System.Collections.ArrayList   # @{ Name; NotBefore } accounts waiting for their turn to launch (one at a time)
 $script:Due        = @{}   # account name -> datetime to (re)launch at
+$script:CloseQueue = New-Object System.Collections.ArrayList   # @{ Name; Hwnd; At } browser windows to close once their game has opened
 $script:Tries      = @{}   # account name -> rejoin attempts used
 $script:Seen       = @{}   # pids already handled (priority applied)
 $script:FreeGb     = 0.0
@@ -79,6 +80,19 @@ public static class Tiler {
             return true;
         }, IntPtr.Zero);
         return list.ToArray();
+    }
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+    // Title of a window, or null if the window no longer exists.
+    public static string GetTitle(long hwnd) {
+        IntPtr h = new IntPtr(hwnd);
+        if (!IsWindow(h)) return null;
+        StringBuilder sb = new StringBuilder(512); GetWindowText(h, sb, 512); return sb.ToString();
+    }
+    // Asks one browser window to close (WM_CLOSE, same as clicking its X). The browser's other windows stay open.
+    public static bool Close(long hwnd) {
+        IntPtr h = new IntPtr(hwnd);
+        return IsWindow(h) && PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
     }
     // Brings the window to the front and presses F5 (the "refresh the page" fix). False if the window is gone or would not take focus.
     public static bool Refresh(long hwnd) {
@@ -154,7 +168,7 @@ function Import-Config {
     if (-not (Test-Path $script:ConfigPath)) { return }
     try {
         $j = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
-        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries') { if ($null -ne $j.$k) { $script:Cfg[$k] = $j.$k } }
+        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser') { if ($null -ne $j.$k) { $script:Cfg[$k] = $j.$k } }
         foreach ($a in @($j.Accounts)) {
             if ($a) {
                 $prof = [string]$a.Profile
@@ -171,7 +185,7 @@ function Save-Config {
     if ($Snapshot) { return }
     $o = @{ LowPriority = [bool]$script:chkPrio.Checked; Rejoin = [bool]$script:chkRejoin.Checked
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
-            LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
+            LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
             Accounts = @($script:Accounts) }
     $o | ConvertTo-Json -Depth 5 | Set-Content -Path $script:ConfigPath -Encoding UTF8
 }
@@ -258,13 +272,18 @@ function Start-Account($acct) {
     Write-Log "Launching '$($acct.Name)' in $($acct.Browser) (profile folder $folder). If the browser asks to open Roblox, allow it."
 }
 
-# Presses F5 in the browser window a launch opened (found as the newest browser window that did not exist before the launch).
+# Finds the browser window a launch opened: the topmost browser window that did not exist before the launch and that no other launch has claimed.
+function Resolve-PendingWindow($pend) {
+    if ($pend.Hwnd) { return }
+    $claimed = @(@($script:Pending | ForEach-Object { $_.Hwnd }) + @($script:CloseQueue | ForEach-Object { $_.Hwnd }))
+    $new = @([Tiler]::GetBrowserWindows($pend.Proc) | Where-Object { ($pend.Before -notcontains $_) -and ($claimed -notcontains $_) })
+    if ($new.Count) { $pend.Hwnd = [long]$new[0] }
+}
+
+# Presses F5 in the browser window a launch opened.
 function Invoke-PendingRefresh($pend) {
     $pend.Refreshes++
-    if (-not $pend.Hwnd) {
-        $new = @([Tiler]::GetBrowserWindows($pend.Proc) | Where-Object { $pend.Before -notcontains $_ })
-        if ($new.Count) { $pend.Hwnd = [long]$new[0] }
-    }
+    Resolve-PendingWindow $pend
     if (-not $pend.Hwnd) { Write-Log "'$($pend.Name)': no client yet, but its browser window was not found to refresh."; return }
     if ([Tiler]::Refresh($pend.Hwnd)) { Write-Log "'$($pend.Name)': no client yet - refreshed the page (try $($pend.Refreshes) of $($script:Cfg.RefreshTries))." }
     else { Write-Log "'$($pend.Name)': could not refresh the browser window (closed, or it would not take focus)." }
@@ -608,6 +627,7 @@ function Update-Tick {
             Write-Log "No Roblox client appeared for '$($pend.Name)' within 2 minutes (a browser prompt or a verification check may be waiting). Not retrying automatically."
             continue
         }
+        Resolve-PendingWindow $pend   # remember this launch's browser window early, before anything else can open one
         $bound = @($script:Bindings.Values | ForEach-Object { $_.Pid })
         # prefer a process that has a game window; a windowless one is likely Roblox's tray/lobby helper (accepted anyway after 45 s)
         $age = ($now - $pend.Time).TotalSeconds
@@ -615,6 +635,7 @@ function Update-Tick {
                 Sort-Object { Get-StartTime $_ } | Select-Object -First 1
         if ($cand) {
             $script:Bindings[$pend.Name] = @{ Pid = $cand.Id; At = $now }
+            if ($script:chkClose.Checked -and $pend.Hwnd) { [void]$script:CloseQueue.Add(@{ Name = $pend.Name; Hwnd = $pend.Hwnd; At = $now.AddSeconds(5) }) }   # short wait so the browser can finish handing off to Roblox
             [void]$script:Pending.Remove($pend)
             Write-Log "'$($pend.Name)' is running (PID $($cand.Id))."
         } else {
@@ -628,6 +649,16 @@ function Update-Tick {
                 Write-Log "'$($pend.Name)': no Roblox client after 30 s. Check that $($pa.Browser) window: if it says 'Download Roblox' or shows an 'Open Roblox?' prompt, click Play / Open once and tick 'Always allow', then Launch again."
             }
         }
+    }
+
+    # browser windows whose game has opened -> close them (only that one window, and only while its title still says Roblox)
+    foreach ($c in @($script:CloseQueue)) {
+        if ($now -lt $c.At) { continue }
+        [void]$script:CloseQueue.Remove($c)
+        $title = [Tiler]::GetTitle($c.Hwnd)
+        if ($null -eq $title) { continue }   # already closed
+        if ($title -notmatch 'Roblox') { Write-Log "'$($c.Name)': left its browser window open (its title is '$title', not a Roblox page)."; continue }
+        if ([Tiler]::Close($c.Hwnd)) { Write-Log "Closed the browser window of '$($c.Name)'." }
     }
 
     # clients that closed -> maybe schedule a rejoin
@@ -800,7 +831,10 @@ function Build-Form {
     $script:numMax.Value = [int]$script:Cfg.MaxTries; $script:numMax.BackColor = $script:C.Bg; $script:numMax.ForeColor = $script:C.Fg; $script:numMax.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
     $l1 = New-Label 's, up to' $false; $l1.Margin = New-Object System.Windows.Forms.Padding(6, 8, 6, 0)
     $l2 = New-Label 'tries in a row' $false; $l2.Margin = New-Object System.Windows.Forms.Padding(6, 8, 0, 0)
-    $tb3.Controls.AddRange(@($script:chkRejoin, $script:numDelay, $l1, $script:numMax, $l2))
+    $script:chkClose = New-Object System.Windows.Forms.CheckBox
+    $script:chkClose.Text = 'Close the browser window once the game opens'; $script:chkClose.AutoSize = $true; $script:chkClose.ForeColor = $script:C.Fg
+    $script:chkClose.Margin = New-Object System.Windows.Forms.Padding(24, 6, 0, 0); $script:chkClose.Checked = [bool]$script:Cfg.CloseBrowser
+    $tb3.Controls.AddRange(@($script:chkRejoin, $script:numDelay, $l1, $script:numMax, $l2, $script:chkClose))
     $pa.Controls.Add($script:lvAccts); $pa.Controls.Add($tb3); $pa.Controls.Add($tb2)
     $tl.Controls.Add($pa, 0, 2)
 
@@ -890,7 +924,7 @@ function Build-Form {
     $miExit.Add_Click({ $script:form.Close() })
     $form.Add_Resize({ if ($script:form.WindowState -eq 'Minimized' -and $script:chkTray.Checked) { $script:form.Hide() } })
 
-    foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto) { $c.Add_CheckedChanged({ Save-Config }) }
+    foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto, $script:chkClose) { $c.Add_CheckedChanged({ Save-Config }) }
     foreach ($c in $script:numDelay, $script:numMax) { $c.Add_ValueChanged({ Save-Config }) }
     $script:chkWin.Add_CheckedChanged({
         try { Set-Autostart $script:chkWin.Checked; Write-Log $(if ($script:chkWin.Checked) { 'Will start with Windows (minimized).' } else { 'Will no longer start with Windows.' }) }
