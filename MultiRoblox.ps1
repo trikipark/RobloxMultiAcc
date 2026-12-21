@@ -18,7 +18,11 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
-                       RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true }   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
+                       RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
+                       BossRush = $false; BossOffset = 2 }                       # Boss Rush: click the recorded steps in every client at the top of each hour (+BossOffset s)
+$script:BossSteps  = New-Object System.Collections.ArrayList   # hashtables: X, Y (0..1 of the client area), Wait (ms to wait after the click)
+$script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; LastKey = ''; LastClick = $null; WasDown = $false }
+$script:InTick     = $false
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
 $script:Bindings   = @{}   # account name -> @{ Pid; At }
@@ -118,6 +122,63 @@ public static class Tiler {
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+    // ---- Boss Rush helpers
+    public static long Foreground() { return GetForegroundWindow().ToInt64(); }
+    public static bool IsForeground(long hwnd) { return GetForegroundWindow() == new IntPtr(hwnd); }
+    public static uint ProcessIdOf(long hwnd) { uint id; GetWindowThreadProcessId(new IntPtr(hwnd), out id); return id; }
+    public static bool KeyDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+    // Brings a window to the front. False if it is gone or would not take focus.
+    public static bool Focus(long hwnd) {
+        IntPtr h = new IntPtr(hwnd);
+        if (!IsWindow(h)) return false;
+        if (IsIconic(h)) ShowWindow(h, 9);
+        keybd_event(0x12, 0, 0, UIntPtr.Zero);            // tap ALT so Windows lets us take the foreground
+        SetForegroundWindow(h);
+        keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        Thread.Sleep(250);
+        return GetForegroundWindow() == h;
+    }
+    // Where the cursor is inside a window's client area, as fractions { x, y } of its width / height. Null if it is outside.
+    public static double[] CursorRatio(long hwnd) {
+        IntPtr h = new IntPtr(hwnd);
+        if (!IsWindow(h)) return null;
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            POINT p = new POINT(); RECT r = new RECT();
+            if (!GetCursorPos(out p)) return null;
+            if (!GetClientRect(h, out r)) return null;
+            if (!ScreenToClient(h, ref p)) return null;
+            int w = r.R - r.L, ht = r.B - r.T;
+            if (w <= 0 || ht <= 0 || p.X < 0 || p.Y < 0 || p.X >= w || p.Y >= ht) return null;
+            return new double[] { (double)p.X / w, (double)p.Y / ht };
+        } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
+    }
+    // Left-clicks at a fraction (0..1) of a window's client area, so it still works after the window is moved or resized.
+    public static bool ClickRatio(long hwnd, double fx, double fy) {
+        IntPtr h = new IntPtr(hwnd);
+        if (!IsWindow(h)) return false;
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            RECT r = new RECT();
+            if (!GetClientRect(h, out r)) return false;
+            POINT p = new POINT();
+            p.X = (int)Math.Round(fx * (r.R - r.L)); p.Y = (int)Math.Round(fy * (r.B - r.T));
+            if (!ClientToScreen(h, ref p)) return false;
+            SetCursorPos(p.X - 3, p.Y - 3); Thread.Sleep(40);   // small nudge so the game registers the hover
+            SetCursorPos(p.X, p.Y); Thread.Sleep(60);
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(60);   // left down
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);                     // left up
+            return true;
+        } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
+    }
     // each item: left, top, right, bottom of the work area, isPrimary (1/0)
     public static int[][] GetMonitors() {
         IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -168,7 +229,10 @@ function Import-Config {
     if (-not (Test-Path $script:ConfigPath)) { return }
     try {
         $j = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
-        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser') { if ($null -ne $j.$k) { $script:Cfg[$k] = $j.$k } }
+        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'BossOffset') { if ($null -ne $j.$k) { $script:Cfg[$k] = $j.$k } }
+        foreach ($s in @($j.BossSteps)) {
+            if ($s -and $null -ne $s.X -and $null -ne $s.Y) { [void]$script:BossSteps.Add(@{ X = [double]$s.X; Y = [double]$s.Y; Wait = [int]$s.Wait }) }
+        }
         foreach ($a in @($j.Accounts)) {
             if ($a) {
                 $prof = [string]$a.Profile
@@ -186,6 +250,7 @@ function Save-Config {
     $o = @{ LowPriority = [bool]$script:chkPrio.Checked; Rejoin = [bool]$script:chkRejoin.Checked
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
+            BossRush = [bool]$script:chkBoss.Checked; BossOffset = [int]$script:numBossOff.Value; BossSteps = @($script:BossSteps)
             Accounts = @($script:Accounts) }
     $o | ConvertTo-Json -Depth 5 | Set-Content -Path $script:ConfigPath -Encoding UTF8
 }
@@ -578,6 +643,95 @@ function Show-AccountDialog($acct) {
     return $null
 }
 
+# ---------------------------------------------------------------- Boss Rush (hourly click sequence)
+# Steps are stored as fractions of the Roblox client area, so they survive window moves / resizes / tiling.
+# Record: every left click you make inside a Roblox window is captured (and still goes through to the game, so the menus advance as you go).
+function Wait-Ui($ms) {   # sleeps but keeps the window responsive; the Cancel button sets Boss.Abort
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $ms -and -not $script:Boss.Abort) { Start-Sleep -Milliseconds 50; [System.Windows.Forms.Application]::DoEvents() }
+}
+
+function Set-BossUi {
+    $n = $script:BossSteps.Count
+    if ($script:Boss.Recording) { $script:lblBoss.Text = "Recording... $n step(s). Click through the menus in Roblox, then press Stop (or F8)."; $script:lblBoss.ForeColor = $script:C.Amber; return }
+    if ($script:Boss.Running)   { $script:lblBoss.Text = 'Running the Boss Rush clicks...'; $script:lblBoss.ForeColor = $script:C.Amber; return }
+    $next = (Get-Date).Date.AddHours((Get-Date).Hour + 1).AddSeconds([int]$script:numBossOff.Value)
+    if (-not $n) { $script:lblBoss.Text = 'No steps yet: press Record steps.'; $script:lblBoss.ForeColor = $script:C.Muted }
+    elseif ($script:chkBoss.Checked) { $script:lblBoss.Text = "$n step(s). Next run at $($next.ToString('HH:mm:ss'))."; $script:lblBoss.ForeColor = $script:C.Green }
+    else { $script:lblBoss.Text = "$n step(s). Hourly run is off."; $script:lblBoss.ForeColor = $script:C.Muted }
+}
+
+function Invoke-BossRush($why) {
+    if ($script:Boss.Running -or $script:Boss.Recording) { return }
+    if (-not $script:BossSteps.Count) { Write-Log 'Boss Rush: no steps recorded yet. Press "Record steps", then click through the menus in Roblox.'; return }
+    $wins = @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Sort-Object { Get-StartTime $_ })
+    if (-not $wins.Count) { Write-Log "Boss Rush ($why): no Roblox windows are open."; return }
+    $script:Boss.Running = $true; $script:Boss.Abort = $false
+    $script:btnBossRun.Text = 'Cancel run'; Set-BossUi
+    Write-Log "Boss Rush ($why): clicking through $($script:BossSteps.Count) step(s) in $($wins.Count) client(s)."
+    try {
+        foreach ($w in $wins) {
+            if ($script:Boss.Abort) { break }
+            $h = [long]$w.MainWindowHandle
+            if (-not [Tiler]::Focus($h)) { Write-Log "Boss Rush: could not bring client PID $($w.Id) to the front, skipped it."; continue }
+            Wait-Ui 400
+            $ok = $true
+            foreach ($s in $script:BossSteps) {
+                if ($script:Boss.Abort) { break }
+                if (-not [Tiler]::IsForeground($h)) { Write-Log "Boss Rush: client PID $($w.Id) lost focus, stopped its clicks."; $ok = $false; break }
+                [void][Tiler]::ClickRatio($h, [double]$s.X, [double]$s.Y)
+                Wait-Ui ([int]$s.Wait)
+            }
+            if ($ok -and -not $script:Boss.Abort) { Write-Log "Boss Rush: finished clicking in client PID $($w.Id)." }
+        }
+        if ($script:Boss.Abort) { Write-Log 'Boss Rush: cancelled.' }
+    } finally {
+        $script:Boss.Running = $false; $script:btnBossRun.Text = 'Run now'; Set-BossUi
+    }
+}
+
+function Start-BossRecord {
+    if ($script:Boss.Running) { return }
+    if ($script:BossSteps.Count) {
+        $ans = [System.Windows.Forms.MessageBox]::Show("Replace the $($script:BossSteps.Count) recorded step(s) with a new recording?", 'Multi Roblox', 'YesNo', 'Question')
+        if ($ans -ne 'Yes') { return }
+    }
+    $script:BossSteps.Clear()
+    $script:Boss.Recording = $true; $script:Boss.LastClick = $null; $script:Boss.WasDown = [Tiler]::KeyDown(0x01)
+    $script:btnBossRec.Text = 'Stop recording'; $script:recTimer.Start(); Set-BossUi
+    Write-Log 'Boss Rush recording: in Roblox, click the buttons in the order that leads to the Boss Rush. Press Stop recording (or F8) when you are there.'
+}
+
+function Stop-BossRecord {
+    $script:recTimer.Stop(); $script:Boss.Recording = $false
+    $script:btnBossRec.Text = 'Record steps'
+    Save-Config; Set-BossUi
+    Write-Log "Boss Rush recording stopped: $($script:BossSteps.Count) step(s) saved."
+}
+
+# runs every 40 ms while recording: a new left-button press inside a Roblox window = one step
+function Update-BossRecord {
+    if ([Tiler]::KeyDown(0x77)) { Stop-BossRecord; return }   # F8
+    $down = [Tiler]::KeyDown(0x01)
+    if ($down -and -not $script:Boss.WasDown) {
+        $fg = [Tiler]::Foreground()
+        $p = Get-Process -Id ([Tiler]::ProcessIdOf($fg)) -ErrorAction SilentlyContinue
+        if ($p -and $p.ProcessName -eq 'RobloxPlayerBeta') {
+            $r = [Tiler]::CursorRatio($fg)
+            if ($r) {
+                $t = Get-Date
+                $n = $script:BossSteps.Count
+                # the pause between two clicks becomes the wait after the earlier one (0.5 - 15 s)
+                if ($script:Boss.LastClick -and $n) { $script:BossSteps[$n - 1].Wait = [int][math]::Min(15000, [math]::Max(500, ($t - $script:Boss.LastClick).TotalMilliseconds)) }
+                [void]$script:BossSteps.Add(@{ X = [math]::Round($r[0], 5); Y = [math]::Round($r[1], 5); Wait = 1500 })
+                $script:Boss.LastClick = $t
+                Set-BossUi
+            }
+        }
+    }
+    $script:Boss.WasDown = $down
+}
+
 # ---------------------------------------------------------------- periodic update
 function Update-Tick {
     $script:TickCount++
@@ -753,6 +907,13 @@ function Update-Tick {
         [void]$script:lvAccts.Items.Add($it)
     }
     $script:lvAccts.EndUpdate()
+
+    # Boss Rush: once per hour, just after :00 (checked last so the lists above are already fresh)
+    Set-BossUi
+    if ($script:chkBoss.Checked -and -not $script:Boss.Running -and -not $script:Boss.Recording -and $now.Minute -eq 0 -and $now.Second -ge [int]$script:numBossOff.Value) {
+        $key = $now.ToString('yyyyMMddHH')
+        if ($key -ne $script:Boss.LastKey) { $script:Boss.LastKey = $key; Invoke-BossRush 'scheduled' }
+    }
 }
 
 # ---------------------------------------------------------------- build the window
@@ -764,11 +925,12 @@ function Build-Form {
     $script:AppIcon = New-AppIcon; $form.Icon = $script:AppIcon
 
     $tl = New-Object System.Windows.Forms.TableLayoutPanel
-    $tl.Dock = 'Fill'; $tl.ColumnCount = 1; $tl.RowCount = 4; $tl.BackColor = $script:C.Bg
+    $tl.Dock = 'Fill'; $tl.ColumnCount = 1; $tl.RowCount = 5; $tl.BackColor = $script:C.Bg
     [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute', 72)))
     [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 34)))
-    [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 42)))
-    [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 24)))
+    [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 40)))
+    [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute', 44)))   # Boss Rush bar
+    [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 26)))
     $form.Controls.Add($tl)
 
     # header
@@ -838,12 +1000,26 @@ function Build-Form {
     $pa.Controls.Add($script:lvAccts); $pa.Controls.Add($tb3); $pa.Controls.Add($tb2)
     $tl.Controls.Add($pa, 0, 2)
 
+    # Boss Rush bar
+    $tb4 = New-Toolbar; $tb4.Dock = 'Fill'; $tb4.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0); $tb4.BackColor = $script:C.Panel
+    $script:chkBoss = New-Object System.Windows.Forms.CheckBox
+    $script:chkBoss.Text = 'Boss Rush every hour, start'; $script:chkBoss.AutoSize = $true; $script:chkBoss.ForeColor = $script:C.Fg
+    $script:chkBoss.Margin = New-Object System.Windows.Forms.Padding(0, 8, 4, 0); $script:chkBoss.Checked = [bool]$script:Cfg.BossRush
+    $script:numBossOff = New-Object System.Windows.Forms.NumericUpDown; $script:numBossOff.Minimum = 0; $script:numBossOff.Maximum = 300; $script:numBossOff.Width = 50
+    $script:numBossOff.Value = [math]::Min(300, [math]::Max(0, [int]$script:Cfg.BossOffset)); $script:numBossOff.BackColor = $script:C.Bg; $script:numBossOff.ForeColor = $script:C.Fg
+    $script:numBossOff.Margin = New-Object System.Windows.Forms.Padding(0, 9, 0, 0)
+    $lb1 = New-Label 's after :00' $false; $lb1.Margin = New-Object System.Windows.Forms.Padding(6, 12, 14, 0)
+    $script:btnBossRec = New-Button 'Record steps'; $bBossClear = New-Button 'Clear steps'; $script:btnBossRun = New-Button 'Run now'
+    $script:lblBoss = New-Label '' $true; $script:lblBoss.Margin = New-Object System.Windows.Forms.Padding(8, 13, 0, 0)
+    $tb4.Controls.AddRange(@($script:chkBoss, $script:numBossOff, $lb1, $script:btnBossRec, $bBossClear, $script:btnBossRun, $script:lblBoss))
+    $tl.Controls.Add($tb4, 0, 3)
+
     # log
     $script:txtLog = New-Object System.Windows.Forms.TextBox
     $script:txtLog.Multiline = $true; $script:txtLog.ReadOnly = $true; $script:txtLog.ScrollBars = 'Vertical'; $script:txtLog.Dock = 'Fill'
     $script:txtLog.BackColor = $script:C.Panel; $script:txtLog.ForeColor = $script:C.Muted; $script:txtLog.Font = $script:FontMono; $script:txtLog.BorderStyle = 'None'
     $script:txtLog.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
-    $tl.Controls.Add($script:txtLog, 0, 3)
+    $tl.Controls.Add($script:txtLog, 0, 4)
 
     # ---- actions
     $bClose.Add_Click({
@@ -911,6 +1087,19 @@ function Build-Form {
         if ($r) { [void]$script:Accounts.Add($r); Save-Config; Write-Log "Added account '$($r.Name)' (copy of '$($a.Name)')." }
     })
     $bTile.Add_Click({ Invoke-Tile })
+
+    # Boss Rush buttons
+    $script:recTimer = New-Object System.Windows.Forms.Timer; $script:recTimer.Interval = 40
+    $script:recTimer.Add_Tick({ try { Update-BossRecord } catch { } })
+    $script:btnBossRec.Add_Click({ if ($script:Boss.Recording) { Stop-BossRecord } else { Start-BossRecord } })
+    $bBossClear.Add_Click({
+        if ($script:Boss.Recording -or $script:Boss.Running) { return }
+        $script:BossSteps.Clear(); Save-Config; Set-BossUi; Write-Log 'Boss Rush steps cleared.'
+    })
+    $script:btnBossRun.Add_Click({
+        if ($script:Boss.Running) { $script:Boss.Abort = $true }
+        else { Invoke-BossRush 'manual' }
+    })
     $script:cmbScreen.Add_DropDown({ Update-Screens })
 
     # ---- tray icon
@@ -924,8 +1113,8 @@ function Build-Form {
     $miExit.Add_Click({ $script:form.Close() })
     $form.Add_Resize({ if ($script:form.WindowState -eq 'Minimized' -and $script:chkTray.Checked) { $script:form.Hide() } })
 
-    foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto, $script:chkClose) { $c.Add_CheckedChanged({ Save-Config }) }
-    foreach ($c in $script:numDelay, $script:numMax) { $c.Add_ValueChanged({ Save-Config }) }
+    foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto, $script:chkClose, $script:chkBoss) { $c.Add_CheckedChanged({ Save-Config; Set-BossUi }) }
+    foreach ($c in $script:numDelay, $script:numMax, $script:numBossOff) { $c.Add_ValueChanged({ Save-Config; Set-BossUi }) }
     $script:chkWin.Add_CheckedChanged({
         try { Set-Autostart $script:chkWin.Checked; Write-Log $(if ($script:chkWin.Checked) { 'Will start with Windows (minimized).' } else { 'Will no longer start with Windows.' }) }
         catch { Write-Log "Could not change the startup setting: $($_.Exception.Message)" }
@@ -933,7 +1122,12 @@ function Build-Form {
 
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 2000
-    $timer.Add_Tick({ try { Update-Tick } catch { Write-Log "Update error: $($_.Exception.Message)" } })
+    # InTick: a Boss Rush run waits with DoEvents inside a tick; skip the ticks that fire meanwhile
+    $timer.Add_Tick({
+        if ($script:InTick) { return }
+        $script:InTick = $true
+        try { Update-Tick } catch { Write-Log "Update error: $($_.Exception.Message)" } finally { $script:InTick = $false }
+    })
     $script:timer = $timer
 
     $form.Add_FormClosing({ param($s, $e)
@@ -942,6 +1136,7 @@ function Build-Form {
                 'Multi Roblox', 'YesNo', 'Question')
             if ($ans -ne 'Yes') { $e.Cancel = $true; return }
         }
+        $script:Boss.Abort = $true; $script:recTimer.Stop()
         $script:timer.Stop(); Save-Config; Disable-Lock
         $script:notify.Visible = $false; $script:notify.Dispose()
     })
