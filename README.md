@@ -33,6 +33,7 @@ It does not inject into or modify Roblox, and it does not touch Roblox's human-v
 ## Settings file
 `config.json` is created next to the script after you add an account (it is git-ignored). Optional keys:
 - `RefreshSec` (default 12) and `RefreshTries` (default 2): the page-refresh fix. `RefreshTries: 0` turns it off.
+- `CloseBrowser` (default `true`): close the account's browser window after its game opens. Same as the checkbox.
 
 ## Notes
 - Antivirus / SmartScreen may warn about an unsigned script; that is expected.
