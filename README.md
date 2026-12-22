@@ -5,10 +5,11 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - Holds Roblox's singleton mutex so extra clients can start.
 - Lists running clients (RAM, uptime, priority) and lets you close or tile them.
 - Accounts = a browser profile signed in to Roblox + a game to join. **Launch** opens the game in that profile.
+- **Launch all** checks the first window for 8 seconds on a normal cold start, then waits 2 seconds after identifying each client before launching the next. An installer or replacement first window keeps the longer startup checks. Account delays still apply.
 - Auto-rejoin when a client closes or disconnects.
 - Closes each account's browser window once its game has opened (checkbox next to the auto-rejoin row), so your desktop stays tidy.
 - If the game page opens but Roblox doesn't start, it refreshes the page (F5) after 12 s, up to twice.
-- **Boss Rush**: records the menu clicks that lead to the Boss Rush, then replays them in every open Roblox client at the top of each hour (1:00, 2:00, ...).
+- **Auto Boss Rush (1h)** checks each client separately and starts a ready rush with AutoHotkey v2.
 
 It does not inject into or modify Roblox, and it does not touch Roblox's human-verification prompts.
 
@@ -31,18 +32,55 @@ It does not inject into or modify Roblox, and it does not touch Roblox's human-v
 3. **Launch** or **Launch all**.
 4. The first time per browser profile, the browser asks "Open Roblox?" - click Open and tick "Always allow".
 
-## Boss Rush (hourly)
-1. In the Boss Rush bar press **Record steps**, then click through the menus in Roblox to the Boss Rush button. Every click is recorded and still reaches the game. Press **Stop recording** (or F8) when done.
-2. **Run now** tests it (the button becomes **Cancel run** while it runs).
-3. Tick **Boss Rush every hour** - from then on, a few seconds after :00 the manager brings each Roblox window to the front and replays the clicks, one client at a time.
+For a normal cold start, the first window must remain open for 8 seconds. An installer or replacement window extends the check to 20 seconds. Normal launches have a 2-second gap, extended to 10 seconds after an installer or replacement. Dismiss any installer error dialog so the queue can resume.
 
-Clicks are stored as a fraction of the window size, so they survive moving, resizing or tiling. If a window loses focus mid-run, that client's clicks stop. The manager must be open for the schedule to fire.
+Select a screen and click **Tile windows on** to arrange clients in launch order. With four windows, the bottom two overlap the upper pair so each game has more height. Click an upper window to see its covered controls. Click **Tile windows on** again to bring the lower pair back in front. Other window counts use the regular grid.
+
+To tile existing games on the primary screen without restarting the manager, double-click **Tile Now.bat**. It runs once and exits.
+
+## Boss Rush
+
+Automatic checks require [AutoHotkey v2](https://www.autohotkey.com/) (64-bit) in its default location. Keep all the top-level scripts together. The manager itself runs without AutoHotkey.
+
+**Upgrading from recorded hourly clicks?** The automatic mode now recognizes specific game menus and uses a separate timer for each account. It starts disabled when importing a legacy configuration. Existing recorded steps remain available for manual replay. The old hourly offset no longer applies.
+
+1. Start your accounts and leave them in Infinite. Select a monitor in the tiling dropdown if needed.
+2. Check **Auto Boss Rush (1h)**. The manager automatically tiles on the selected screen after four seconds with the same windows. It retiles when clients join, leave, reconnect or the selected screen changes. Boss Rush waits for the launch queue and initial resize to settle. The manager brings one client at a time to the foreground and uses your mouse. Leave the mouse alone while it clicks.
+3. The worker looks for **Play**, **Start a Rush**, then the **Boss Rush** heading and orange **Start Rush** button. For an inactive window, the manager brings it forward and clicks the title bar if Windows confirms it is a draggable caption. The cursor glides onto the crossed swords, moves a few pixels within the icon, pauses, and clicks. Keep the mouse free during this sequence. Play and Start a Rush each get one retry if the same label remains visible. The final Start Rush gets one click per check. A gray **Resting** result skips that client and tries to close the menu.
+4. Uncheck the box to stop automation. This keeps the deadlines. The manager must stay open for checks to run.
+
+The log shows each next check in local time. A Start Rush click followed by the menu disappearing schedules another check in 60 minutes. Resting or an unconfirmed start retries after 5 minutes. An unknown screen or focus loss stops that attempt and retries in 2 minutes. The game handles the return to Infinite. The manager uses the Wave heading to recognize the return to battle.
+
+### Optional raids after Boss Rush
+
+Double-click each account and set **After Boss Rush** to Infinite (default), Arsenal Horror, Siege Golem or Twin Devils. Save each choice. Launch through the manager so each window is linked to its account. Leave **Auto Boss Rush (1h)** enabled.
+
+After a Rush start or Resting result, the manager checks for waves after 30 seconds. It opens Play > Raids > View Bosses, selects the account's tab, advances right up to twice and requires Abyss and Auto Raid ON before clicking Play Solo. The game handles repeat runs. If the boss or difficulty cannot be verified, it retries without changing the Rush deadline. A raid already in progress is left running until the next Rush check. Changing the selection takes effect on the next raid entry.
+
+When a Rush is due, the macro clicks Leave Raid and confirms in the same spot. It waits for waves before opening Play. This also applies to a manually entered raid while Auto Boss Rush is enabled. Disable automation to leave a manual raid undisturbed.
+
+Named accounts retain their deadlines across rejoins and restarts. Windows without an account binding are tracked by process and start time and cannot be assigned a raid until bound. Different UI scales can prevent recognition. The worker skips unknown labels. To inspect a screenshot without clicking, run AutoHotkey64.exe with arguments `BossRush.ahk --inspect path-to-screenshot.png` from this folder.
+
+The old recorder is available with automation off. **Record steps** captures clicks until F8 or Stop recording. **Replay steps** manually replays the saved coordinates on all clients without visual checks or cooldown tracking.
+
+## Testing
+
+Run these commands from the extracted repository in Windows PowerShell. Both tests run offline without reading your account settings, launching Roblox or moving the mouse.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BossSchedule.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Raids.ps1
+```
+
+The scheduler test simulates four clients across three hourly cycles, including restarts and retries. The raid test requires AutoHotkey v2 and builds synthetic frames from the bundled label samples. It checks all three tabs, Normal through Nightmare to Abyss, the Auto Raid guard and the two Leave Raid clicks. It cannot check actual game rendering or timing.
+
+For a live check, start with one account in Infinite, set its raid and enable automatic checks. Watch the log for a Rush start or Resting, then verify the selected boss and Abyss in the game. At the next scheduled check, confirm the client leaves the raid and returns to waves before opening Boss Rush. Uncheck **Auto Boss Rush** to stop.
 
 ## Settings file
 `config.json` is created next to the script after you add an account (it is git-ignored). Optional keys:
 - `RefreshSec` (default 12) and `RefreshTries` (default 2): the page-refresh fix. `RefreshTries: 0` turns it off.
 - `CloseBrowser` (default `true`): close the account's browser window after its game opens. Same as the checkbox.
-- `BossRush` (default `false`), `BossOffset` (default 2): the hourly run and how many seconds after :00 it starts. `BossSteps` holds the recorded clicks.
+- `BossRush` (default `false`) enables automatic checks. `BossNext` holds UTC deadlines in ticks by account and by process ID plus start time. This preserves cooldowns across rejoins and manager restarts while the same client stays open. `BossSteps` holds manual recordings.
 
 ## Notes
 - Antivirus / SmartScreen may warn about an unsigned script; that is expected.
