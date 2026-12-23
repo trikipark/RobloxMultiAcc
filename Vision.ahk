@@ -94,6 +94,46 @@ class Frame {
         }
         return false
     }
+    ; Split a horizontal strip into separate ink spans by blank column gaps so
+    ; neighboring borders or buttons never merge with the target label.
+    FindSpan(keys, left, top, right, bottom, gapFrac) {
+        x0 := Floor(this.w*left), x1 := Floor(this.w*right)
+        y0 := Floor(this.h*top), y1 := Floor(this.h*bottom)
+        gap := Max(4, Round(this.w*gapFrac))
+        gold := keys[1] = "raidHud", red := keys[1] = "close"
+        rows := [], last := -1, origin := x0
+        loop x1-x0+gap {
+            x := x0+A_Index-1, ink := false
+            loop y1-y0 {
+                y := y0+A_Index-1, hit := false
+                if x < x1 {
+                    c := NumGet(this.data,4*(y*this.w+x),"uint")
+                    r := (c>>16)&255, g := (c>>8)&255, b := c&255
+                    hit := gold ? (r>210 && g>155 && b<135) : red ? (r>235 && g<105 && b<125) : (r>180 && g>180 && b>180)
+                }
+                if rows.Length < A_Index
+                    rows.Push("")
+                rows[A_Index] .= hit ? "1" : "0"
+                if hit
+                    ink := true
+            }
+            if ink
+                last := x
+            if last < 0 || x-last < gap
+                continue
+            firstY := y0
+            while rows.Length && !InStr(rows[1],"1") {
+                rows.RemoveAt(1)
+                firstY++
+            }
+            while rows.Length && !InStr(rows[rows.Length],"1")
+                rows.Pop()
+            if rows.Length >= 4 && rows.Length <= 60 && (found := MatchLine(rows,keys,origin,firstY))
+                return found
+            rows := [], last := -1, origin := x+1
+        }
+        return false
+    }
     Boss() => this.Find(["boss"], .34, .025, .66, .24)
     Side() {
         label := this.Find(["side"], 0, .06, .095, .36)
