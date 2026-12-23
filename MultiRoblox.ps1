@@ -44,7 +44,7 @@ $script:C = @{
     Bg = RGB '#14161b'; Panel = RGB '#1c1f26'; Row = RGB '#1c1f26'; Header = RGB '#262a33'; Sel = RGB '#2f3b5c'
     Btn = RGB '#2b303b'; BtnHot = RGB '#363c4a'; Fg = RGB '#e6e8ee'; Muted = RGB '#8b93a7'
     Accent = RGB '#5b8cff'; Green = RGB '#3ecf8e'; Red = RGB '#ff5d6c'; Amber = RGB '#f5b942'
-    Line = RGB '#2c313c'; GreenLine = RGB '#285c4a'; RedLine = RGB '#6b323c'
+    Line = RGB '#2c313c'; New = RGB '#1a322e'; Backdrop = RGB '#080b12'; GreenLine = RGB '#285c4a'; RedLine = RGB '#6b323c'
 }
 $script:Font     = New-Object System.Drawing.Font('Segoe UI', 9.5)
 $script:FontBold = New-Object System.Drawing.Font('Segoe UI Semibold', 9.5)
@@ -723,7 +723,7 @@ function New-DarkList($columns) {
     $lv.Add_DrawItem({ param($s, $e) })
     $lv.Add_DrawSubItem({ param($s, $e)
         $g = $e.Graphics
-        $brush = New-Object System.Drawing.SolidBrush $(if ($e.Item.Selected) { $script:C.Sel } else { $script:C.Panel })
+        $brush = New-Object System.Drawing.SolidBrush $(if ($e.Item.Selected) { $script:C.Sel } elseif ($e.Item.Tag.New) { $script:C.New } else { $script:C.Panel })
         $g.FillRectangle($brush, $e.Bounds); $brush.Dispose()
         $r = $e.Bounds; $r.X += 9; $r.Width = $e.Header.Width - 11   # the first column's Bounds is the whole row
         $font = if ($e.ColumnIndex -eq 0) { $script:FontBold } else { $script:Font }
@@ -757,51 +757,147 @@ function Update-ProfileList($preselect) {
         $folder = Resolve-ProfileFolder $browser $preselect
         for ($i = 0; $i -lt $d.ProfileList.Count; $i++) { if ($d.ProfileList[$i].Folder -eq $folder) { $d.Profile.SelectedIndex = $i } }
     }
+    $d.PickProfile.Invalidate()
+}
+
+# Native bits for the popup: grey hint text in empty boxes, and re-enabling the dimmed backdrop so it can be clicked.
+if (-not ('Popup' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+public static class Popup {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
+    [DllImport("user32.dll")] public static extern bool EnableWindow(IntPtr h, bool enable);
+}
+public class DarkMenuColors : ProfessionalColorTable {
+    static readonly Color Back = Color.FromArgb(20, 22, 27), Hot = Color.FromArgb(47, 59, 92), Edge = Color.FromArgb(44, 49, 60);
+    public override Color ToolStripDropDownBackground { get { return Back; } }
+    public override Color MenuBorder { get { return Edge; } }
+    public override Color MenuItemBorder { get { return Hot; } }
+    public override Color MenuItemSelected { get { return Hot; } }
+    public override Color ImageMarginGradientBegin { get { return Back; } }
+    public override Color ImageMarginGradientMiddle { get { return Back; } }
+    public override Color ImageMarginGradientEnd { get { return Back; } }
+}
+'@
+}
+
+# A rounded, bordered box around an input; the border turns blue while the input has focus.
+function New-InputBox($control, $y) {
+    $box = New-Object System.Windows.Forms.Panel
+    $box.Location = New-Object System.Drawing.Point(25, $y); $box.Size = New-Object System.Drawing.Size(430, 38)
+    $box.BackColor = $script:C.Panel
+    $box.Add_Paint({ param($s, $e)
+        $edge = if ($s.ContainsFocus) { $script:C.Accent } else { $script:C.Line }
+        Write-RoundRect $e.Graphics $edge 0 0 ($s.Width - 1) ($s.Height - 1) 8
+        Write-RoundRect $e.Graphics $script:C.Bg 1 1 ($s.Width - 3) ($s.Height - 3) 7
+    })
+    $control.Font = $script:Font; $control.ForeColor = $script:C.Fg; $control.BackColor = $script:C.Bg
+    $control.Location = New-Object System.Drawing.Point(12, 10); $control.Width = 406
+    $control.Add_Enter({ param($s, $e) $s.Parent.Invalidate() })
+    $control.Add_Leave({ param($s, $e) $s.Parent.Invalidate() })
+    $box.Controls.Add($control)
+    $box
+}
+
+# Drop-down drawn like the design. The (never shown) ComboBox passed in still holds the items and the selection.
+function New-Picker($combo, $y) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Tag = $combo; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.Cursor = 'Hand'
+    $b.Location = New-Object System.Drawing.Point(25, $y); $b.Size = New-Object System.Drawing.Size(430, 38)
+    $b.Add_Paint({ param($s, $e)
+        $g = $e.Graphics
+        $g.Clear($script:C.Panel)
+        $edge = if ($s.Focused) { $script:C.Accent } else { $script:C.Line }
+        Write-RoundRect $g $edge 0 0 ($s.Width - 1) ($s.Height - 1) 8
+        Write-RoundRect $g $script:C.Bg 1 1 ($s.Width - 3) ($s.Height - 3) 7
+        $r = New-Object System.Drawing.Rectangle(12, 0, ($s.Width - 48), $s.Height)
+        $text = [string]$s.Tag.SelectedItem; $color = $script:C.Fg
+        if (-not $text) { $text = 'Pick a profile'; $color = $script:C.Muted }
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $text, $script:Font, $r, $color,
+            [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, EndEllipsis, SingleLine, NoPrefix')
+        $pen = New-Object System.Drawing.Pen($script:C.Muted, 1.6)
+        $x = $s.Width - 25
+        $g.DrawLines($pen, [System.Drawing.Point[]]@((New-Object System.Drawing.Point($x, 17)), (New-Object System.Drawing.Point(($x + 4), 21)), (New-Object System.Drawing.Point(($x + 8), 17))))
+        $pen.Dispose()
+    })
+    $b.Add_Click({ param($s, $e)
+        $menu = New-Object System.Windows.Forms.ContextMenuStrip
+        $menu.Renderer = New-Object System.Windows.Forms.ToolStripProfessionalRenderer((New-Object DarkMenuColors))
+        $menu.ShowImageMargin = $false; $menu.Font = $script:Font; $menu.Tag = $s; $menu.MinimumSize = New-Object System.Drawing.Size(430, 0)
+        for ($i = 0; $i -lt $s.Tag.Items.Count; $i++) {
+            $item = $menu.Items.Add(([string]$s.Tag.Items[$i]).Replace('&', '&&'))
+            $item.Tag = $i; $item.ForeColor = $script:C.Fg; $item.AutoSize = $false
+            $item.Size = New-Object System.Drawing.Size(428, 28)
+        }
+        $menu.Add_ItemClicked({ param($m, $a) $m.Tag.Tag.SelectedIndex = $a.ClickedItem.Tag; $m.Tag.Invalidate() })
+        $menu.Show($s, 0, $s.Height + 2)
+    })
+    $b
 }
 
 function Show-AccountDialog($acct) {
     $f = New-Object System.Windows.Forms.Form
-    $f.Text = if ($acct) { 'Edit account' } else { 'Add account' }
-    $f.StartPosition = 'CenterParent'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.ClientSize = New-Object System.Drawing.Size(470, 496); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:Font
-    Set-DarkTitle $f
+    $f.Text = if ($script:Accounts -contains $acct) { 'Edit account' } else { 'Add account' }
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.KeyPreview = $true
+    $f.ClientSize = New-Object System.Drawing.Size(480, 674); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:Font
+    $path = New-RoundPath 0 0 480 674 12
+    $f.Region = New-Object System.Drawing.Region($path); $path.Dispose()
+    $f.Add_Paint({ param($s, $e)
+        $path = New-RoundPath 0 0 ($s.Width - 1) ($s.Height - 1) 12
+        $pen = New-Object System.Drawing.Pen $script:C.Line
+        $e.Graphics.SmoothingMode = 'AntiAlias'; $e.Graphics.DrawPath($pen, $path)
+        $pen.Dispose(); $path.Dispose()
+    })
 
-    function Add-Field($text, $y, $ctl, $hint) {
-        $l = New-Label $text $false; $l.Font = $script:FontBold; $l.Location = New-Object System.Drawing.Point(18, $y); $f.Controls.Add($l)
-        $ctl.Location = New-Object System.Drawing.Point(18, ($y + 24)); $ctl.Width = 434
-        $ctl.BackColor = $script:C.Bg; $ctl.ForeColor = $script:C.Fg; $ctl.Font = $script:Font
-        $f.Controls.Add($ctl)
-        if ($hint) { $h = New-Label $hint $true; $h.Location = New-Object System.Drawing.Point(18, ($y + 52)); $h.Font = New-Object System.Drawing.Font('Segoe UI', 8.5); $f.Controls.Add($h) }
+    function Add-Text($text, $y, $font, $muted) {
+        $l = New-At (New-Label $text $muted) 22 ($y - 3); $l.Font = $font; $f.Controls.Add($l)
     }
-    $txtName = New-Object System.Windows.Forms.TextBox
-    $cmbBrowser = New-Object System.Windows.Forms.ComboBox; $cmbBrowser.DropDownStyle = 'DropDownList'; $cmbBrowser.FlatStyle = 'Flat'
-    [void]$cmbBrowser.Items.AddRange(@('Chrome', 'Edge', 'Brave'))
-    $cmbProfile = New-Object System.Windows.Forms.ComboBox; $cmbProfile.DropDownStyle = 'DropDownList'; $cmbProfile.FlatStyle = 'Flat'
-    $txtGame = New-Object System.Windows.Forms.TextBox
-    Add-Field 'Account name' 12 $txtName $null
-    Add-Field 'Browser' 70 $cmbBrowser $null
-    Add-Field 'Browser profile' 128 $cmbProfile 'Pick the profile that is signed in to this Roblox account.'
-    Add-Field 'Game to join' 204 $txtGame 'A place ID, or a roblox.com game / private-server link.'
-    $lblDelay = New-Label 'Start delay' $false; $lblDelay.Location = New-Object System.Drawing.Point(18, 282); $f.Controls.Add($lblDelay)
-    $numDelayAcct = New-Object System.Windows.Forms.NumericUpDown; $numDelayAcct.Minimum = 0; $numDelayAcct.Maximum = 3600; $numDelayAcct.Width = 70
-    $numDelayAcct.Location = New-Object System.Drawing.Point(18, 306); $numDelayAcct.BackColor = $script:C.Bg; $numDelayAcct.ForeColor = $script:C.Fg; $f.Controls.Add($numDelayAcct)
-    $hd = New-Label 'extra seconds before it starts in "Launch all".' $true
-    $hd.Location = New-Object System.Drawing.Point(96, 309); $hd.Font = New-Object System.Drawing.Font('Segoe UI', 8.5); $f.Controls.Add($hd)
-    $chk = New-At (New-Toggle 'Auto-rejoin this account when its client closes or disconnects' $false) 18 344
-    $f.Controls.Add($chk)
+    $hintFont = New-Object System.Drawing.Font('Segoe UI', 8.5)
+    Add-Text $f.Text 18 (New-Object System.Drawing.Font('Segoe UI Semibold', 13.5)) $false
+    foreach ($t in @(@('Account name', 66), @('Browser', 141), @('Browser profile', 216), @('Game to join', 311), @('Start delay (seconds)', 406), @('After Boss Rush (solo, Abyss)', 501))) {
+        Add-Text $t[0] $t[1] $script:FontBold $false
+    }
+    Add-Text 'Pick the profile signed in to this Roblox account.' 278 $hintFont $true
+    Add-Text 'A place ID, or a game / private-server link.' 373 $hintFont $true
+    Add-Text 'Extra wait before it starts in "Launch all".' 468 $hintFont $true
 
-    $raid = New-Object System.Windows.Forms.ComboBox
-    $raid.DropDownStyle = 'DropDownList'; $raid.FlatStyle = 'Flat'
+    $txtName = New-Object System.Windows.Forms.TextBox; $txtName.BorderStyle = 'None'
+    $txtGame = New-Object System.Windows.Forms.TextBox; $txtGame.BorderStyle = 'None'
+    $txtDelay = New-Object System.Windows.Forms.TextBox; $txtDelay.BorderStyle = 'None'; $txtDelay.MaxLength = 4; $txtDelay.Text = '0'
+    $txtDelay.Add_KeyPress({ param($s, $e) if (-not [char]::IsDigit($e.KeyChar) -and -not [char]::IsControl($e.KeyChar)) { $e.Handled = $true } })
+    $cmbBrowser = New-Object System.Windows.Forms.ComboBox; $cmbBrowser.DropDownStyle = 'DropDownList'
+    [void]$cmbBrowser.Items.AddRange(@('Chrome', 'Edge', 'Brave'))
+    $cmbProfile = New-Object System.Windows.Forms.ComboBox; $cmbProfile.DropDownStyle = 'DropDownList'
+    $raid = New-Object System.Windows.Forms.ComboBox; $raid.DropDownStyle = 'DropDownList'
     $raid.Items.AddRange($script:RaidChoices)
-    Add-Field 'After Boss Rush (solo, Abyss)' 380 $raid $null
     $raid.SelectedIndex = Get-RaidIndex $acct.Raid
+    $pickProfile = New-Picker $cmbProfile 234
+    $chk = New-At (New-Toggle 'Auto-rejoin when the client closes or disconnects' $false) 25 576
+
+    $x = New-Object System.Windows.Forms.Button
+    $x.FlatStyle = 'Flat'; $x.FlatAppearance.BorderSize = 0; $x.Cursor = 'Hand'; $x.AccessibleName = 'Close'; $x.DialogResult = 'Cancel'
+    $x.Location = New-Object System.Drawing.Point(434, 15); $x.Size = New-Object System.Drawing.Size(30, 30)
+    $x.Add_Paint({ param($s, $e)
+        $e.Graphics.Clear($script:C.Panel); $e.Graphics.SmoothingMode = 'AntiAlias'
+        $pen = New-Object System.Drawing.Pen($script:C.Muted, 1.5)
+        $e.Graphics.DrawLine($pen, 11, 11, 19, 19); $e.Graphics.DrawLine($pen, 19, 11, 11, 19); $pen.Dispose()
+    })
+    # added in tab order
+    $f.Controls.AddRange(@((New-InputBox $txtName 84), (New-Picker $cmbBrowser 159), $pickProfile, (New-InputBox $txtGame 329),
+        (New-InputBox $txtDelay 424), (New-Picker $raid 519), $chk))
+
+    $txtName.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'e.g. Alt 4') })
+    $txtGame.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'Place ID or roblox.com link') })
 
     # handlers must NOT use GetNewClosure(): that gives them a private $script: scope and the result would be lost
     $script:dlgResult = $null
-    $script:dlg = @{ Form = $f; Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @(); Game = $txtGame; Rejoin = $chk; Delay = $numDelayAcct; Raid = $raid; Editing = $acct }
+    $script:dlg = @{ Form = $f; PickProfile = $pickProfile; Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @(); Game = $txtGame; Rejoin = $chk; Delay = $txtDelay; Raid = $raid; Editing = $acct }
     if ($acct) {
         $txtName.Text = $acct.Name; $cmbBrowser.SelectedItem = $acct.Browser; $txtGame.Text = $acct.Url; $chk.Checked = $acct.Rejoin
-        $numDelayAcct.Value = [math]::Min(3600, [math]::Max(0, [int]$acct.Delay))
+        $txtDelay.Text = [string][math]::Min(3600, [math]::Max(0, [int]$acct.Delay))
         Update-ProfileList $acct.Profile
     } else {
         $cmbBrowser.SelectedIndex = 0; $chk.Checked = $true
@@ -809,10 +905,11 @@ function Show-AccountDialog($acct) {
     }
     $cmbBrowser.Add_SelectedIndexChanged({ Update-ProfileList $null })
 
-    $ok = New-Button 'Save'; $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::White; $ok.Location = New-Object System.Drawing.Point(290, 450); $ok.MinimumSize = New-Object System.Drawing.Size(80, 32)
-    $cancel = New-Button 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(376, 450); $cancel.MinimumSize = New-Object System.Drawing.Size(76, 32)
-    $cancel.DialogResult = 'Cancel'
-    $f.Controls.AddRange(@($ok, $cancel)); $f.CancelButton = $cancel
+    $ok = New-Button 'Save account'; $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::White
+    $ok.AutoSize = $false; $ok.Size = New-Object System.Drawing.Size(138, 36); $ok.Location = New-Object System.Drawing.Point(317, 620)
+    $cancel = New-Button 'Cancel'; $cancel.AutoSize = $false; $cancel.Size = New-Object System.Drawing.Size(82, 36)
+    $cancel.Location = New-Object System.Drawing.Point(227, 620); $cancel.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($cancel, $ok, $x)); $f.CancelButton = $cancel
 
     $ok.Add_Click({
         $d = $script:dlg
@@ -824,13 +921,29 @@ function Show-AccountDialog($acct) {
         elseif (-not $profile) { $err = 'Pick a browser profile. (If the list is empty, open that browser once so it creates its profiles.)' }
         elseif (-not $url) { $err = 'Game must be a place ID or a https://www.roblox.com/... link.' }
         if ($err) { [System.Windows.Forms.MessageBox]::Show($err, 'Multi Roblox') | Out-Null; return }
-        $script:dlgResult = @{ Name = $name; Browser = [string]$d.Browser.SelectedItem; Profile = $profile; Url = $url; Rejoin = [bool]$d.Rejoin.Checked; Delay = [int]$d.Delay.Value; Raid = $d.Raid.SelectedIndex }
+        $script:dlgResult = @{ Name = $name; Browser = [string]$d.Browser.SelectedItem; Profile = $profile; Url = $url; Rejoin = [bool]$d.Rejoin.Checked; Delay = [math]::Min(3600, [int]($d.Delay.Text -replace '\D', '')); Raid = $d.Raid.SelectedIndex }
         $d.Form.DialogResult = 'OK'
     })
 
     $f.AcceptButton = $ok
-    if ($f.ShowDialog($script:form) -eq 'OK') { return $script:dlgResult }
-    return $null
+
+    # dim the main window behind the popup; clicking the dimmed area closes it
+    $shade = New-Object System.Windows.Forms.Form
+    $shade.FormBorderStyle = 'None'; $shade.StartPosition = 'Manual'; $shade.ShowInTaskbar = $false
+    $shade.BackColor = $script:C.Backdrop; $shade.Opacity = 0.68
+    $shade.Bounds = $script:form.RectangleToScreen($script:form.ClientRectangle)
+    $shade.Add_Click({ $script:dlg.Form.DialogResult = 'Cancel' })
+    $script:dlg.Shade = $shade
+    $area = [System.Windows.Forms.Screen]::FromControl($script:form).WorkingArea
+    $left = $shade.Left + [int](($shade.Width - $f.Width) / 2); $top = $shade.Top + [int](($shade.Height - $f.Height) / 2)
+    $f.Location = New-Object System.Drawing.Point(
+        [math]::Max($area.Left, [math]::Min($left, $area.Right - $f.Width)), [math]::Max($area.Top, [math]::Min($top, $area.Bottom - $f.Height)))
+    $f.Add_Shown({ [void][Popup]::EnableWindow($script:dlg.Shade.Handle, $true); $script:dlg.Name.Focus() })
+    try {
+        $shade.Show($script:form)
+        if ($f.ShowDialog($shade) -eq 'OK') { return $script:dlgResult }
+        return $null
+    } finally { $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate() }
 }
 
 # ---------------------------------------------------------------- Boss Rush (hourly click sequence)
@@ -1126,7 +1239,18 @@ function Update-Tick {
     }
     $script:lvClients.EndUpdate()
 
-    # accounts list
+    Update-AccountList
+
+    Set-BossUi
+    Update-BossTimers
+    Update-BossSchedule $procs
+}
+
+function Update-AccountList {
+    $now = Get-Date
+    $saved = if ($script:Saved -and $now -lt $script:Saved.Until) { $script:Saved.Name } else { $null }
+    $script:lblSaved.Text = if ($saved) { "$saved saved" } else { '' }
+    $script:noteAccts.Text = "$($script:Accounts.Count) saved"
     $selA = @($script:lvAccts.SelectedItems | ForEach-Object { $_.Text })
     $script:lvAccts.BeginUpdate(); $script:lvAccts.Items.Clear()
     foreach ($a in $script:Accounts) {
@@ -1135,7 +1259,7 @@ function Update-Tick {
         elseif ($script:Due.ContainsKey($n)) { $s = [int][math]::Max(0, ($script:Due[$n] - $now).TotalSeconds); $status = "Launching in ${s}s"; $col = $script:C.Amber }
         elseif (@($script:Queue | Where-Object { $_.Name -eq $n }).Count) { $status = 'Queued'; $col = $script:C.Amber }
         elseif (@($script:Pending | Where-Object { $_.Name -eq $n }).Count) {
-            $status = if ($installing) { 'Installer active' } elseif ($script:Pending[0].StableSince) { 'Checking first window...' } else { 'Waiting for client...' }
+            $status = if ($script:InstallerBusy) { 'Installer active' } elseif ($script:Pending[0].StableSince) { 'Checking first window...' } else { 'Waiting for client...' }
             $col = $script:C.Amber
         }
         else { $status = 'Stopped'; $col = $script:C.Muted }
@@ -1146,15 +1270,17 @@ function Update-Tick {
         [void]$it.SubItems.Add($(if ([int]$a.Delay -gt 0) { "$([int]$a.Delay)s" } else { '-' }))
         [void]$it.SubItems.Add($script:RaidChoices[(Get-RaidIndex $a.Raid)])
         [void]$it.SubItems.Add($status)
-        $it.Tag = @{ Color = $col; ColorCol = 6 }
+        $it.Tag = @{ Color = $col; ColorCol = 6; New = ($n -eq $saved) }
         if ($selA -contains $n) { $it.Selected = $true }
         [void]$script:lvAccts.Items.Add($it)
     }
     $script:lvAccts.EndUpdate()
+}
 
-    Set-BossUi
-    Update-BossTimers
-    Update-BossSchedule $procs
+# Highlights the account that was just added or edited for a few seconds.
+function Set-Saved($name) {
+    $script:Saved = @{ Name = $name; Until = (Get-Date).AddSeconds(8) }
+    Update-AccountList
 }
 
 # Next Boss Rush check per account, from the saved deadlines.
@@ -1217,6 +1343,9 @@ function Build-Form {
     $bLaunchAll = New-Button 'Launch all'; $bLaunchAll.BackColor = $script:C.Accent; $bLaunchAll.ForeColor = [System.Drawing.Color]::White
     $headA = New-CardHead 'Accounts' @($bAdd, $bEdit, $bDup, $bDel, $bStop, $bLaunch, $bLaunchAll)
     $script:noteAccts = $headA.Note
+    $script:lblSaved = New-Label '' $false; $script:lblSaved.Font = $script:FontBold; $script:lblSaved.ForeColor = $script:C.Green
+    $script:lblSaved.Margin = New-Object System.Windows.Forms.Padding(4, 9, 0, 0); $script:lblSaved.UseMnemonic = $false
+    $script:noteAccts.Parent.Controls.Add($script:lblSaved)
     $opt = New-Flow; $opt.Dock = 'Bottom'; $opt.Height = 36; $opt.Padding = New-Object System.Windows.Forms.Padding(9, 4, 0, 0)
     $script:chkRejoin = New-Toggle 'Auto-rejoin after' ([bool]$script:Cfg.Rejoin); $script:chkRejoin.Margin = New-Object System.Windows.Forms.Padding(0, 3, 4, 0)
     function New-Num($min, $max, $value, $width) {
@@ -1301,7 +1430,7 @@ function Build-Form {
     })
     $bAdd.Add_Click({
         $r = Show-AccountDialog $null
-        if ($r) { [void]$script:Accounts.Add($r); Save-Config; Write-Log "Added account '$($r.Name)'." }
+        if ($r) { [void]$script:Accounts.Add($r); Save-Config; Set-Saved $r.Name; Write-Log "Added account '$($r.Name)'." }
     })
     $edit = {
         $it = $script:lvAccts.SelectedItems | Select-Object -First 1
@@ -1317,6 +1446,7 @@ function Build-Form {
                 foreach ($q in $script:Queue) { if ($q.Name -eq $old) { $q.Name = $r.Name } }
             }
             Save-Config
+            Set-Saved $r.Name
         }
     }
     $bEdit.Add_Click($edit)
@@ -1349,7 +1479,7 @@ function Build-Form {
         while (Find-Account $n) { $n = "$base $i"; $i++ }
         $copy.Name = $n
         $r = Show-AccountDialog $copy
-        if ($r) { [void]$script:Accounts.Add($r); Save-Config; Write-Log "Added account '$($r.Name)' (copy of '$($a.Name)')." }
+        if ($r) { [void]$script:Accounts.Add($r); Save-Config; Set-Saved $r.Name; Write-Log "Added account '$($r.Name)' (copy of '$($a.Name)')." }
     })
     $bTile.Add_Click({ try { [void](Invoke-Tile) } catch { Write-Log $_.Exception.Message } })
 
