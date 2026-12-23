@@ -27,8 +27,10 @@ It does not inject into or modify Roblox, and it does not touch Roblox's human-v
 3. Double-click `Multi Roblox Manager.bat`.
 
 ## Use
+Buttons show symbols; hover one to see its name.
+
 1. **Add** an account: pick the browser, the profile signed in to that Roblox account, and the game (a place ID or a roblox.com game / private-server link).
-2. Make sure the top-left card says **Multi-instance is ON** (green). If it says OFF, Roblox is already running - click **Turn on** to close Roblox and turn it on.
+2. Make sure **Multi-instance** (top left) shows a green dot and **Active**. If it shows **Off**, Roblox is already running - click it to close Roblox and turn it on.
 3. **Launch** or **Launch all**.
 4. The first time per browser profile, the browser asks "Open Roblox?" - click Open and tick "Always allow".
 
@@ -47,7 +49,7 @@ Automatic checks require [AutoHotkey v2](https://www.autohotkey.com/) (64-bit) i
 **Upgrading from recorded hourly clicks?** The automatic mode now recognizes specific game menus and uses a separate timer for each account. It starts disabled when importing a legacy configuration. Existing recorded steps remain available for manual replay. The old hourly offset no longer applies.
 
 1. If a game opens in another mode, choose **Play > Infinite > Play Infinite**. Select a monitor in the manager's tiling dropdown if needed.
-2. Turn on **Auto Boss Rush (1h)**. The manager automatically tiles on the selected screen after four seconds with the same windows. It retiles when clients join, leave, reconnect or the selected screen changes. Boss Rush waits for the launch queue and initial resize to settle. The manager brings one client at a time to the foreground and uses your mouse. Leave the mouse alone while it clicks.
+2. Turn on the Boss Rush **Auto 1h** switch. The manager automatically tiles on the selected screen after four seconds with the same windows. It retiles when clients join, leave, reconnect or the selected screen changes. Boss Rush waits for the launch queue and initial resize to settle. The manager brings one client at a time to the foreground and uses your mouse. Leave the mouse alone while it clicks.
 3. The worker looks for **Play**, **Start a Rush**, then the **Boss Rush** heading and orange **Start Rush** button. For an inactive window, the manager brings it forward and clicks the title bar if Windows confirms it is a draggable caption. The cursor glides onto the crossed swords, moves a few pixels within the icon, pauses, and clicks. Keep the mouse free during this sequence. Play and Start a Rush each get one retry if the same label remains visible. The final Start Rush gets one click per check. A gray **Resting** result skips that client and tries to close the menu.
 4. Turn the switch off to stop automation. This keeps the deadlines. The manager must stay open for checks to run.
 

@@ -41,14 +41,14 @@ $script:TickCount  = 0
 
 function RGB($hex) { [System.Drawing.ColorTranslator]::FromHtml($hex) }
 $script:C = @{
-    Bg = RGB '#14161b'; Panel = RGB '#1c1f26'; Row = RGB '#1c1f26'; Header = RGB '#262a33'; Sel = RGB '#2f3b5c'
-    Btn = RGB '#2b303b'; BtnHot = RGB '#363c4a'; Fg = RGB '#e6e8ee'; Muted = RGB '#8b93a7'
-    Accent = RGB '#5b8cff'; Green = RGB '#3ecf8e'; Red = RGB '#ff5d6c'; Amber = RGB '#f5b942'
-    Line = RGB '#2c313c'; New = RGB '#1a322e'; Backdrop = RGB '#080b12'; GreenLine = RGB '#285c4a'; RedLine = RGB '#6b323c'
+    Bg = RGB '#000000'; Panel = RGB '#0c0c0c'; Row = RGB '#0c0c0c'; Header = RGB '#161616'; Sel = RGB '#2a2a2a'
+    Btn = RGB '#1b1b1b'; BtnHot = RGB '#333333'; Fg = RGB '#ededed'; Muted = RGB '#8e8e8e'
+    Accent = RGB '#ffffff'; Green = RGB '#86b89c'; Red = RGB '#e0808a'; Amber = RGB '#d3b172'
+    Line = RGB '#242424'; New = RGB '#14201a'; Backdrop = RGB '#000000'; GreenLine = RGB '#285c4a'; RedLine = RGB '#6b323c'
 }
-$script:Font     = New-Object System.Drawing.Font('Segoe UI', 9.5)
-$script:FontBold = New-Object System.Drawing.Font('Segoe UI Semibold', 9.5)
-$script:FontMono = New-Object System.Drawing.Font('Consolas', 9)
+$script:Font     = New-Object System.Drawing.Font('Bahnschrift', 10)
+$script:FontBold = New-Object System.Drawing.Font('Bahnschrift SemiBold', 10)
+$script:FontMono = New-Object System.Drawing.Font('Bahnschrift', 9.5)
 
 # ---------------------------------------------------------------- window tiling (Win32)
 # Monitor work areas are read in physical pixels (per-monitor DPI aware for the duration of the call), then windows are moved there.
@@ -224,9 +224,9 @@ function Set-Autostart($on) {
 function New-AppIcon {
     $bmp = New-Object System.Drawing.Bitmap(32, 32)
     $g = [System.Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAlias'
-    $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#5b8cff'))), 1, 1, 30, 30)
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#ffffff'))), 1, 1, 30, 30)
     $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
-    $g.DrawString('M', (New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)), [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF(0, 1, 32, 32)), $sf)
+    $g.DrawString('M', (New-Object System.Drawing.Font('Bahnschrift', 15, [System.Drawing.FontStyle]::Bold)), [System.Drawing.Brushes]::Black, (New-Object System.Drawing.RectangleF(0, 1, 32, 32)), $sf)
     $g.Dispose()
     [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
@@ -400,7 +400,7 @@ function Stop-AccountClient($name) {
 function Assert-Lock($interactive) {
     if ($script:Mutex) { return $true }
     if (Enable-Lock) { Write-Log 'Multi-instance lock acquired.'; Update-LockUi; return $true }
-    $msg = 'Roblox is already running and holds the lock, so extra clients cannot start. Close all Roblox windows (the Turn on button at the top offers to do it), then launch again.'
+    $msg = 'Roblox is already running and holds the lock, so extra clients cannot start. Close all Roblox windows (the Multi-instance button at the top offers to do it), then launch again.'
     Write-Log $msg
     if ($interactive) { [System.Windows.Forms.MessageBox]::Show($msg, 'Multi Roblox') | Out-Null }
     return $false
@@ -534,16 +534,12 @@ function Disable-Lock {
 }
 
 function Update-LockUi {
-    if ($script:Mutex) {
-        $script:lblLockTitle.Text = 'Multi-instance is ON'; $script:lblLockTitle.ForeColor = $script:C.Green
-        $script:lblLock.Text = 'Extra Roblox clients can start.'; $script:btnLock.Text = 'Turn off'
-        $script:btnLock.BackColor = $script:C.Btn; $script:cardLock.Tag = $script:C.GreenLine
-    } else {
-        $script:lblLockTitle.Text = 'Multi-instance is OFF'; $script:lblLockTitle.ForeColor = $script:C.Red
-        $script:lblLock.Text = 'Only one Roblox client can run.'; $script:btnLock.Text = 'Turn on'
-        $script:btnLock.BackColor = $script:C.Accent; $script:cardLock.Tag = $script:C.RedLine
-    }
-    $script:cardLock.Invalidate()
+    $on = [bool]$script:Mutex
+    $script:tglLock.Tag = $on
+    $script:tglLock.AccessibleName = "Multi-instance $(if ($on) { 'active' } else { 'off' })"
+    $script:tglLock.Invalidate()
+    $tip = if ($on) { 'Extra Roblox clients can start. Click to turn off.' } else { 'Only one Roblox client can run. Click to turn on.' }
+    $script:Tips.SetToolTip($script:tglLock, $tip)
 }
 
 function Toggle-Lock {
@@ -567,9 +563,375 @@ function Toggle-Lock {
 if (-not ('DarkTitle' -as [type])) {
     Add-Type -Namespace '' -Name DarkTitle -MemberDefinition '[System.Runtime.InteropServices.DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(System.IntPtr hwnd, int attr, ref int value, int size);'
 }
+# Compiled, because list rows are redrawn constantly while scrolling and PowerShell drawing handlers are too slow for that.
+if (-not ('Skin' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+public static class Skin {
+    public static void Attach(ListView lv, Font headFont, Color headBack, Color headText, Color selected) {
+        SolidBrush head = new SolidBrush(headBack), sel = new SolidBrush(selected);
+        lv.DrawColumnHeader += delegate(object s, DrawListViewColumnHeaderEventArgs e) {
+            e.Graphics.FillRectangle(head, e.Bounds);
+            Rectangle r = new Rectangle(e.Bounds.X + 9, e.Bounds.Y, e.Bounds.Width - 9, e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, e.Header.Text, headFont, r, headText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        };
+        lv.DrawItem += delegate { };
+        lv.DrawSubItem += delegate(object s, DrawListViewSubItemEventArgs e) {
+            int w = e.Header.Width;   // the first column's Bounds is the whole row
+            Rectangle cell = new Rectangle(e.Bounds.X, e.Bounds.Y, w, e.Bounds.Height);
+            if (e.Item.Selected) e.Graphics.FillRectangle(sel, cell);
+            else using (SolidBrush back = new SolidBrush(e.Item.BackColor)) e.Graphics.FillRectangle(back, cell);
+            Rectangle r = new Rectangle(cell.X + 9, cell.Y, w - 11, cell.Height);
+            TextRenderer.DrawText(e.Graphics, e.SubItem.Text, e.SubItem.Font, r, e.SubItem.ForeColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        };
+    }
+
+    // Draws a symbol from the Figma file: SVG path data on a 24x24 grid using only M, L, C and Z.
+    public static void Icon(Graphics g, string data, bool filled, Color color, float x, float y, float size) {
+        string[] t = data.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        float k = size / 24f;
+        int i = 0;
+        PointF at = new PointF(), start = new PointF();
+        Func<PointF> next = delegate {
+            PointF p = new PointF(x + k * float.Parse(t[i], CultureInfo.InvariantCulture), y + k * float.Parse(t[i + 1], CultureInfo.InvariantCulture));
+            i += 2; return p;
+        };
+        using (GraphicsPath path = new GraphicsPath()) {
+            while (i < t.Length) {
+                string c = t[i++];
+                if (c == "M") { at = next(); start = at; path.StartFigure(); }
+                else if (c == "L") { PointF p = next(); path.AddLine(at, p); at = p; }
+                else if (c == "C") { PointF a = next(), b = next(), p = next(); path.AddBezier(at, a, b, p); at = p; }
+                else if (c == "Z") { path.CloseFigure(); at = start; }
+            }
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Pen pen = new Pen(color, 1.8f * k)) {
+                pen.LineJoin = LineJoin.Round; pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                if (filled) using (SolidBrush brush = new SolidBrush(color)) g.FillPath(brush, path);
+                g.DrawPath(pen, path);
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MEMORYSTATUSEX { public uint length, load; public ulong totalPhys, availPhys, totalPage, availPage, totalVirtual, availVirtual, availExtended; }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX s);
+    public static double FreeGb() {
+        MEMORYSTATUSEX s = new MEMORYSTATUSEX(); s.length = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+        return GlobalMemoryStatusEx(ref s) ? Math.Round(s.availPhys / 1073741824.0, 1) : 0;
+    }
+}
+'@
+}
+
+# Symbols (the same paths as the icon/... components in Figma). Name = @(path, filled)
+$script:Icons = @{
+    'add'            = @('M 12 5 L 12 19 M 5 12 L 19 12', $false)
+    'edit'           = @('M 4 20 L 5 15.5 L 15.5 5 C 16.5 4 18 4 19 5 C 20 6 20 7.5 19 8.5 L 8.5 19 L 4 20 Z M 13.5 7 L 17 10.5', $false)
+    'duplicate'      = @('M 9 9 L 20 9 L 20 20 L 9 20 Z M 15 9 L 15 4 L 4 4 L 4 15 L 9 15', $false)
+    'remove'         = @('M 4 7 L 20 7 M 9 7 L 9 4 L 15 4 L 15 7 M 6 7 L 7 20 L 17 20 L 18 7 M 10 11 L 10 16 M 14 11 L 14 16', $false)
+    'stop'           = @('M 7 7 L 17 7 L 17 17 L 7 17 Z', $true)
+    'launch'         = @('M 8 5 L 19 12 L 8 19 Z', $true)
+    'launch-all'     = @('M 3 6 L 12 12 L 3 18 Z M 12 6 L 21 12 L 12 18 Z', $true)
+    'close-selected' = @('M 3 5 L 21 5 L 21 19 L 3 19 Z M 9 9 L 15 15 M 15 9 L 9 15', $false)
+    'close-all'      = @('M 8 8 L 21 8 L 21 20 L 8 20 Z M 8 16 L 3 16 L 3 4 L 16 4 L 16 8 M 11.5 11 L 17.5 17 M 17.5 11 L 11.5 17', $false)
+    'tile'           = @('M 4 4 L 10 4 L 10 10 L 4 10 Z M 14 4 L 20 4 L 20 10 L 14 10 Z M 4 14 L 10 14 L 10 20 L 4 20 Z M 14 14 L 20 14 L 20 20 L 14 20 Z', $false)
+    'record'         = @('M 12 6 C 15.3 6 18 8.7 18 12 C 18 15.3 15.3 18 12 18 C 8.7 18 6 15.3 6 12 C 6 8.7 8.7 6 12 6 Z', $true)
+    'replay'         = @('M 19 12 C 19 15.9 15.9 19 12 19 C 8.1 19 5 15.9 5 12 C 5 8.1 8.1 5 12 5 C 14.4 5 16.5 6.2 17.8 8 M 18.5 3.5 L 18 8.3 L 13.3 7.8', $false)
+    'clear'          = @('M 4 15 L 13 6 L 20 13 L 13 20 L 9 20 Z M 8.5 10.5 L 15.5 17.5 M 13 20 L 21 20', $false)
+    'save'           = @('M 5 12.5 L 10 17.5 L 19 7', $false)
+    'cancel'         = @('M 6 6 L 18 18 M 18 6 L 6 18', $false)
+}
+$script:Tips = New-Object System.Windows.Forms.ToolTip
+$script:Tips.InitialDelay = 200; $script:Tips.ReshowDelay = 50
+
+# A symbol with nothing behind it; it turns bright white under the mouse. Its Text is the word for it: shown on hover and read by screen readers.
+function New-IconButton($icon, $text) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Tag = $icon; $b.Text = $text; $b.AccessibleName = $text; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.Cursor = 'Hand'
+    $b.ForeColor = [System.Drawing.Color]::FromArgb(190, 190, 190); $b.AutoSize = $false
+    $b.Size = New-Object System.Drawing.Size(34, 32); $b.Margin = New-Object System.Windows.Forms.Padding(4, 0, 0, 0)
+    $script:Tips.SetToolTip($b, $text)
+    $b.Add_TextChanged({ param($s, $e) $script:Tips.SetToolTip($s, $s.Text); $s.AccessibleName = $s.Text; $s.Invalidate() })
+    Add-HoverRedraw $b
+    $b.Add_Paint({ param($s, $e)
+        $g = $e.Graphics
+        $g.Clear($s.Parent.BackColor)
+        $fg = $s.ForeColor
+        if (-not $s.Enabled) { $fg = [System.Drawing.Color]::FromArgb(80, 80, 80) }
+        elseif (Test-Hover $s) { $fg = if ($s.Tag -eq 'remove' -or $s.Tag -eq 'close-all') { [System.Windows.Forms.ControlPaint]::Light($fg, 0.4) } else { [System.Drawing.Color]::White } }
+        $name = if ($s.Text -in 'Cancel run', 'Stop recording') { 'stop' } else { $s.Tag }
+        $icon = $script:Icons[$name]
+        $size = switch ($s.Tag) { 'launch-all' { 27 } 'save' { 24 } default { 18 } }
+        [Skin]::Icon($g, $icon[0], $icon[1], $fg, ([single](($s.Width - $size) / 2)), ([single](($s.Height - $size) / 2)), $size)
+        Write-FocusLine $g $s
+    })
+    $b
+}
+
+# Redraw on mouse over, and remember whether focus arrived from the keyboard (only then is it marked).
+function Add-HoverRedraw($b) {
+    $b.Add_MouseEnter({ param($s, $e) $s.Invalidate() })
+    $b.Add_MouseLeave({ param($s, $e) $s.Invalidate() })
+    $b.Add_Enter({ param($s, $e) $s.AccessibleDescription = if ([Tiler]::KeyDown(0x09)) { 'keyboard' } else { '' }; $s.Invalidate() })
+    $b.Add_Leave({ param($s, $e) $s.AccessibleDescription = ''; $s.Invalidate() })
+}
+function Test-Hover($c) { $c.ClientRectangle.Contains($c.PointToClient([System.Windows.Forms.Cursor]::Position)) }
+function Write-FocusLine($g, $c) {
+    if (-not $c.Focused -or $c.AccessibleDescription -ne 'keyboard') { return }
+    $brush = New-Object System.Drawing.SolidBrush $script:C.Muted
+    $g.FillRectangle($brush, [int]($c.Width / 2) - 7, $c.Height - 2, 14, 2); $brush.Dispose()
+}
+
+function Show-DarkMenu($anchor, $labels, $current) {
+    $menu = New-Object System.Windows.Forms.ContextMenuStrip
+    $menu.Renderer = New-Object System.Windows.Forms.ToolStripProfessionalRenderer((New-Object DarkMenuColors))
+    $menu.ShowImageMargin = $false; $menu.Font = $script:Font; $menu.Tag = $anchor
+    $i = 0
+    foreach ($label in $labels) {
+        $item = $menu.Items.Add([string]$label); $item.Tag = $i
+        $item.ForeColor = if ($i -eq $current) { [System.Drawing.Color]::White } else { $script:C.Muted }
+        if ($i -eq $current) { $item.Font = $script:FontBold }
+        $i++
+    }
+    $menu.Add_ItemClicked({ param($m, $a) Set-Choice $m.Tag $a.ClickedItem.Tag })
+    $menu.Show($anchor, 0, $anchor.Height + 2)
+}
+
+# Text with a small arrow, no box. Its Tag says what it chooses: a number (Num) or an entry of a list (Combo).
+function New-ChoiceButton($data) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Tag = $data; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.Cursor = 'Hand'; $b.AutoSize = $false
+    $b.Font = $script:FontBold; $b.Margin = New-Object System.Windows.Forms.Padding(4, 2, 0, 0)
+    Add-HoverRedraw $b
+    $b.Add_Paint({ param($s, $e)
+        $g = $e.Graphics
+        $g.Clear($s.Parent.BackColor)
+        $color = if (Test-Hover $s) { [System.Drawing.Color]::White } else { $script:C.Fg }
+        $r = New-Object System.Drawing.Rectangle(2, 0, ($s.Width - 18), $s.Height)
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, $r, $color,
+            [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPrefix')
+        $g.SmoothingMode = 'AntiAlias'
+        $pen = New-Object System.Drawing.Pen($script:C.Muted, 1.5)
+        $x = $s.Width - 14; $y = [int]($s.Height / 2) - 2
+        $g.DrawLines($pen, [System.Drawing.Point[]]@((New-Object System.Drawing.Point($x, $y)), (New-Object System.Drawing.Point(($x + 4), ($y + 4))), (New-Object System.Drawing.Point(($x + 8), $y))))
+        $pen.Dispose()
+        Write-FocusLine $g $s
+    })
+    $b
+}
+
+# Multi-instance: a green dot and "Active", or a hollow ring and "Off". Click to switch. Its Tag is $true when on.
+function New-LockButton {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = 'Multi-instance'; $b.Tag = $false; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.Cursor = 'Hand'; $b.AutoSize = $false
+    $b.Size = New-Object System.Drawing.Size(220, 28); $b.Margin = New-Object System.Windows.Forms.Padding(0)
+    Add-HoverRedraw $b
+    $b.Add_Paint({ param($s, $e)
+        $g = $e.Graphics
+        $g.Clear($s.Parent.BackColor)
+        $g.SmoothingMode = 'AntiAlias'
+        $y = [int]($s.Height / 2) - 5
+        if ($s.Tag) {
+            $dot = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#10b981'))
+            $g.FillEllipse($dot, 4, $y, 9, 9); $dot.Dispose()
+        } else {
+            $ring = New-Object System.Drawing.Pen($script:C.Muted, 1.4)
+            $g.DrawEllipse($ring, 4, $y, 9, 9); $ring.Dispose()
+        }
+        $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine, NoPadding'
+        $name = if ($s.Tag -or (Test-Hover $s)) { [System.Drawing.Color]::White } else { $script:C.Muted }
+        $w = [System.Windows.Forms.TextRenderer]::MeasureText($g, $s.Text, $script:FontBold, $s.Size, $flags).Width
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $script:FontBold, (New-Object System.Drawing.Rectangle(24, 0, ($w + 2), $s.Height)), $name, $flags)
+        $state = if ($s.Tag) { 'Active' } else { 'Off' }
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $state, $script:Font, (New-Object System.Drawing.Rectangle(($w + 36), 0, 60, $s.Height)), $script:C.Muted, $flags)
+        Write-FocusLine $g $s
+    })
+    $b
+}
+
+function Update-Choice($b) {
+    $d = $b.Tag
+    $b.Text = if ($d.Num) { "$([int]$d.Num.Value) $($d.Unit)" } else { [string]$d.Combo.SelectedItem }
+    $b.AccessibleName = $b.Text
+    $b.Size = New-Object System.Drawing.Size(([System.Windows.Forms.TextRenderer]::MeasureText($b.Text, $b.Font).Width + 20), 26)
+    $b.Invalidate()
+}
+
+function Set-Choice($b, $index) {
+    $d = $b.Tag
+    if ($d.Num) { $d.Num.Value = $d.Values[$index] } else { $d.Combo.SelectedIndex = $index }
+    Update-Choice $b
+}
+
+# A number chosen from a short list; the mouse wheel over it adjusts by one. The (never shown) NumericUpDown holds the value.
+function New-NumberChoice($num, $unit, $values) {
+    $b = New-ChoiceButton @{ Num = $num; Unit = $unit; Values = $values }
+    $b.Add_Click({ param($s, $e)
+        $d = $s.Tag
+        Show-DarkMenu $s @($d.Values | ForEach-Object { "$_ $($d.Unit)" }) ([array]::IndexOf($d.Values, [int]$d.Num.Value))
+    })
+    $b.Add_MouseWheel({ param($s, $e)
+        $n = $s.Tag.Num
+        $n.Value = [math]::Max($n.Minimum, [math]::Min($n.Maximum, $n.Value + [math]::Sign($e.Delta)))
+        Update-Choice $s
+    })
+    Update-Choice $b
+    $b
+}
+
+# Updates a list in place: only changed cells are touched, so scrolling and selection are not disturbed.
+function Sync-ListRows($lv, $rows) {
+    $rows = @($rows)
+    $want = @($rows | ForEach-Object { $_.Key }) -join "`n"
+    $have = @($lv.Items | ForEach-Object { $_.Name }) -join "`n"
+    if ($want -cne $have) {
+        $selected = @($lv.SelectedItems | ForEach-Object { $_.Name })
+        $top = if ($lv.TopItem) { $lv.TopItem.Index } else { 0 }
+        $lv.BeginUpdate(); $lv.Items.Clear()
+        foreach ($row in $rows) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$row.Cells[0])
+            $it.Name = $row.Key; $it.Tag = $row.Tag; $it.UseItemStyleForSubItems = $false
+            $it.Font = $script:FontBold; $it.ForeColor = $script:C.Fg
+            $it.BackColor = if ($row.New) { $script:C.New } else { $script:C.Panel }
+            for ($i = 1; $i -lt $row.Cells.Count; $i++) {
+                $color = if ($i -eq $row.Cells.Count - 1) { $row.Color } else { $script:C.Muted }
+                [void]$it.SubItems.Add([string]$row.Cells[$i], $color, $script:C.Panel, $script:Font)
+            }
+            [void]$lv.Items.Add($it)
+            if ($selected -contains $row.Key) { $it.Selected = $true }
+        }
+        $lv.EndUpdate()
+        if ($top -gt 0 -and $lv.Items.Count) { $lv.TopItem = $lv.Items[[math]::Min($top, $lv.Items.Count - 1)] }
+        return
+    }
+    for ($r = 0; $r -lt $rows.Count; $r++) {
+        $it = $lv.Items[$r]; $row = $rows[$r]; $it.Tag = $row.Tag
+        $back = if ($row.New) { $script:C.New } else { $script:C.Panel }
+        if ($it.BackColor.ToArgb() -ne $back.ToArgb()) { $it.BackColor = $back }
+        for ($i = 0; $i -lt $row.Cells.Count; $i++) {
+            $sub = $it.SubItems[$i]
+            if ($sub.Text -cne [string]$row.Cells[$i]) { $sub.Text = [string]$row.Cells[$i] }
+        }
+        $last = $it.SubItems[$row.Cells.Count - 1]
+        if ($last.ForeColor.ToArgb() -ne $row.Color.ToArgb()) { $last.ForeColor = $row.Color }
+    }
+}
+
+# The slim scroll bar from the Figma file (component "Scrollbar"). Windows' own bar is pushed just out of view and this one drives the list.
+if (-not ('SlimScroll' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+public class SlimScroll : Control {
+    [StructLayout(LayoutKind.Sequential)] struct SCROLLINFO { public int cbSize, fMask, nMin, nMax, nPage, nPos, nTrackPos; }
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetScrollInfo(IntPtr h, int bar, ref SCROLLINFO si);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref POINT p);
+    readonly Control target;
+    readonly Timer watch = new Timer();
+    int range, page, pos, grab;
+    bool hover, drag;
+    public SlimScroll(Control target) {
+        this.target = target;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+        SetStyle(ControlStyles.Selectable, false);
+        Visible = false;
+        watch.Interval = 30; watch.Tick += delegate { Read(); }; watch.Start();
+    }
+    void Read() {
+        if (!target.IsHandleCreated) return;
+        SCROLLINFO si = new SCROLLINFO(); si.cbSize = Marshal.SizeOf(typeof(SCROLLINFO)); si.fMask = 0x17;
+        int r = 0, p = 0, at = 0;
+        if (GetScrollInfo(target.Handle, 1, ref si)) { r = si.nMax - si.nMin + 1; p = si.nPage; at = si.nPos; }
+        if (r == range && p == page && at == pos) return;
+        range = r; page = p; pos = at;
+        Visible = page > 0 && range > page;
+        Invalidate();
+    }
+    Rectangle Thumb() {
+        if (range <= page || page <= 0) return Rectangle.Empty;
+        int h = Math.Min(Height, Math.Max(24, (int)((long)Height * page / range)));
+        int y = (int)((long)(Height - h) * Math.Min(pos, range - page) / (range - page));
+        return new Rectangle(0, y, Width, h);
+    }
+    public void ScrollTo(int to) {
+        Read();
+        to = Math.Max(0, Math.Min(range - page, to));
+        ListView list = target as ListView;
+        if (list != null) {
+            if (list.Items.Count > 0) SendMessage(list.Handle, 0x1014, IntPtr.Zero, (IntPtr)((to - pos) * list.GetItemRect(0).Height));   // LVM_SCROLL
+        } else {
+            POINT pt = new POINT(); pt.Y = to;
+            SendMessage(target.Handle, 0x04DE, IntPtr.Zero, ref pt);   // EM_SETSCROLLPOS
+        }
+        Read();
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        e.Graphics.Clear(BackColor);
+        Rectangle t = Thumb();
+        if (t.IsEmpty) return;
+        int w = hover || drag ? 6 : 4;
+        Color color = drag ? Color.FromArgb(189, 189, 189) : hover ? Color.FromArgb(110, 110, 110) : Color.FromArgb(58, 58, 58);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        float x = (Width - w) / 2f, y = t.Y + 1, h = t.Height - 2;
+        using (GraphicsPath path = new GraphicsPath())
+        using (SolidBrush brush = new SolidBrush(color)) {
+            path.AddArc(x, y, w, w, 180, 180); path.AddArc(x, y + h - w, w, w, 0, 180); path.CloseFigure();
+            e.Graphics.FillPath(brush, path);
+        }
+    }
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) {
+        if (e.Button != MouseButtons.Left) return;
+        Rectangle t = Thumb();
+        if (e.Y >= t.Top && e.Y < t.Bottom) { drag = true; grab = e.Y - t.Top; Invalidate(); }
+        else ScrollTo(pos + (e.Y < t.Top ? -page : page));
+    }
+    protected override void OnMouseMove(MouseEventArgs e) {
+        if (!drag) return;
+        int free = Height - Thumb().Height;
+        if (free > 0) ScrollTo((int)Math.Round((double)(e.Y - grab) * (range - page) / free));
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { drag = false; Invalidate(); }
+    protected override void Dispose(bool disposing) { if (disposing) watch.Dispose(); base.Dispose(disposing); }
+}
+'@
+}
+
+# Puts a list or the log in a holder with the slim bar over its right edge. $top leaves the column header free.
+function New-SlimScroll($target, $top) {
+    $holder = New-Object System.Windows.Forms.Panel
+    $holder.Dock = 'Fill'
+    $bar = New-Object SlimScroll($target)
+    $bar.BackColor = $script:C.Panel
+    $target.Dock = 'None'
+    $holder.Controls.Add($bar); $holder.Controls.Add($target)
+    $holder.Tag = @{ Target = $target; Bar = $bar; Top = $top }
+    $holder.Add_Resize({ param($s, $e)
+        $d = $s.Tag; $w = $s.ClientSize.Width; $h = $s.ClientSize.Height
+        if ($w -lt 40) { return }
+        $d.Target.SetBounds(0, 0, ($w + [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth), $h)   # Windows' bar ends up outside
+        if ($d.Target -is [System.Windows.Forms.RichTextBox]) { $d.Target.RightMargin = $w - 14 }
+        $d.Bar.SetBounds(($w - 12), $d.Top, 12, [math]::Max(0, $h - $d.Top - 2))
+    })
+    $holder
+}
+
 function Set-DarkTitle($form) {
     $form.Add_HandleCreated({ param($s, $e)
-        try { $on = 1; [void][DarkTitle]::DwmSetWindowAttribute($s.Handle, 20, [ref]$on, 4) } catch { }
+        try { $on = 1; [void][DarkTitle]::DwmSetWindowAttribute($s.Handle, 20, [ref]$on, 4); $black = 0; [void][DarkTitle]::DwmSetWindowAttribute($s.Handle, 35, [ref]$black, 4) } catch { }
     })
 }
 
@@ -603,9 +965,9 @@ function New-Button($text) {
         $g = $e.Graphics
         $g.Clear($s.Parent.BackColor)
         $fill = $s.BackColor; $fg = $s.ForeColor
-        if (-not $s.Enabled) { $fg = [System.Drawing.Color]::FromArgb(95, 101, 118) }
+        if (-not $s.Enabled) { $fg = [System.Drawing.Color]::FromArgb(100, 100, 100) }
         elseif ($s.ClientRectangle.Contains($s.PointToClient([System.Windows.Forms.Cursor]::Position))) {
-            $fill = [System.Windows.Forms.ControlPaint]::Light($fill, 0.25)
+            $fill = if ($fill.GetBrightness() -gt 0.8) { [System.Drawing.Color]::FromArgb(205, 205, 205) } else { [System.Windows.Forms.ControlPaint]::Light($fill, 0.25) }
         }
         Write-RoundRect $g $fill 0 0 ($s.Width - 1) ($s.Height - 1) 7
         [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, $s.ClientRectangle, $fg,
@@ -628,7 +990,7 @@ function New-Toggle($text, $checked) {
         $track = if ($s.Checked) { $script:C.Accent } else { $script:C.BtnHot }
         Write-RoundRect $g $track 0 $y 32 18 9
         $x = if ($s.Checked) { 16 } else { 2 }
-        $g.FillEllipse([System.Drawing.Brushes]::White, $x, ($y + 2), 14, 14)
+        $g.FillEllipse($(if ($s.Checked) { [System.Drawing.Brushes]::Black } else { [System.Drawing.Brushes]::White }), $x, ($y + 2), 14, 14)
         $r = New-Object System.Drawing.Rectangle(40, 0, ($s.Width - 40), $s.Height)
         [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, $r, $s.ForeColor,
             [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, SingleLine')
@@ -675,7 +1037,7 @@ function New-CardHead($title, $controls) {
     $h = New-Object System.Windows.Forms.Panel
     $h.Dock = 'Top'; $h.Height = 40; $h.BackColor = $script:C.Panel
     $left = New-Flow; $left.Dock = 'Fill'; $left.Padding = New-Object System.Windows.Forms.Padding(9, 2, 0, 0)
-    $t = New-Label $title $false; $t.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 11.5)
+    $t = New-Label $title $false; $t.Font = New-Object System.Drawing.Font('Bahnschrift SemiBold', 11.5)
     $note = New-Label '' $true; $note.Margin = New-Object System.Windows.Forms.Padding(4, 9, 0, 0)
     $left.Controls.AddRange(@($t, $note))
     $h.Controls.Add($left)
@@ -686,16 +1048,6 @@ function New-CardHead($title, $controls) {
         $h.Controls.Add($right)
     }
     @{ Panel = $h; Note = $note }
-}
-
-function New-Stat($title) {
-    $card = New-Card
-    $card.Margin = New-Object System.Windows.Forms.Padding(10, 0, 0, 0)
-    $t = New-At (New-Label $title $true) 12 7; $t.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
-    $v = New-At (New-Label '' $false) 10 23; $v.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 14)
-    $n = New-At (New-Label '' $true) 12 50; $n.Font = New-Object System.Drawing.Font('Segoe UI', 8)
-    $card.Controls.AddRange(@($t, $v, $n))
-    @{ Card = $card; Value = $v; Note = $n }
 }
 
 function New-DarkList($columns) {
@@ -711,38 +1063,10 @@ function New-DarkList($columns) {
     $lv.Add_Resize({ param($s, $e)
         $n = $s.Columns.Count; if ($n -lt 2) { return }
         $used = 0; for ($i = 0; $i -lt $n - 1; $i++) { $used += $s.Columns[$i].Width }
-        $s.Columns[$n - 1].Width = [math]::Max(120, $s.ClientSize.Width - $used)
+        $visible = if ($s.Parent -and $s.Parent.Tag -is [hashtable]) { $s.Parent.ClientSize.Width } else { $s.ClientSize.Width }
+        $s.Columns[$n - 1].Width = [math]::Max(120, $visible - $used)
     })
-    $lv.Add_DrawColumnHeader({ param($s, $e)
-        $brush = New-Object System.Drawing.SolidBrush $script:C.Header
-        $e.Graphics.FillRectangle($brush, $e.Bounds); $brush.Dispose()
-        $r = $e.Bounds; $r.X += 9; $r.Width -= 9
-        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $e.Header.Text, $script:FontBold, $r, $script:C.Muted,
-            [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, EndEllipsis')
-    })
-    $lv.Add_DrawItem({ param($s, $e) })
-    $lv.Add_DrawSubItem({ param($s, $e)
-        $g = $e.Graphics
-        $brush = New-Object System.Drawing.SolidBrush $(if ($e.Item.Selected) { $script:C.Sel } elseif ($e.Item.Tag.New) { $script:C.New } else { $script:C.Panel })
-        $g.FillRectangle($brush, $e.Bounds); $brush.Dispose()
-        $r = $e.Bounds; $r.X += 9; $r.Width = $e.Header.Width - 11   # the first column's Bounds is the whole row
-        $font = if ($e.ColumnIndex -eq 0) { $script:FontBold } else { $script:Font }
-        $fg = if ($e.ColumnIndex -eq 0) { $script:C.Fg } else { $script:C.Muted }
-        $flags = [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, EndEllipsis, SingleLine'
-        $tag = $e.Item.Tag
-        if ($tag -and $tag.Color -and $e.ColumnIndex -eq $tag.ColorCol) {   # status pill
-            $tw = [System.Windows.Forms.TextRenderer]::MeasureText($e.SubItem.Text, $script:FontBold).Width
-            $w = [math]::Min($r.Width, $tw + 24)
-            $y = $r.Y + [int](($r.Height - 21) / 2)
-            Write-RoundRect $g ([System.Drawing.Color]::FromArgb(36, $tag.Color)) $r.X $y $w 21 10
-            $dot = New-Object System.Drawing.SolidBrush $tag.Color
-            $g.FillEllipse($dot, ($r.X + 8), ($y + 8), 6, 6); $dot.Dispose()
-            $text = New-Object System.Drawing.Rectangle(($r.X + 17), $y, ($w - 19), 21)
-            [System.Windows.Forms.TextRenderer]::DrawText($g, $e.SubItem.Text, $script:FontBold, $text, $tag.Color, $flags)
-        } else {
-            [System.Windows.Forms.TextRenderer]::DrawText($g, $e.SubItem.Text, $font, $r, $fg, $flags)
-        }
-    })
+    [Skin]::Attach($lv, $script:FontBold, $script:C.Header, $script:C.Muted, $script:C.Sel)
     $lv
 }
 
@@ -772,7 +1096,7 @@ public static class Popup {
     [DllImport("user32.dll")] public static extern bool EnableWindow(IntPtr h, bool enable);
 }
 public class DarkMenuColors : ProfessionalColorTable {
-    static readonly Color Back = Color.FromArgb(20, 22, 27), Hot = Color.FromArgb(47, 59, 92), Edge = Color.FromArgb(44, 49, 60);
+    static readonly Color Back = Color.FromArgb(0, 0, 0), Hot = Color.FromArgb(42, 42, 42), Edge = Color.FromArgb(36, 36, 36);
     public override Color ToolStripDropDownBackground { get { return Back; } }
     public override Color MenuBorder { get { return Edge; } }
     public override Color MenuItemBorder { get { return Hot; } }
@@ -855,8 +1179,8 @@ function Show-AccountDialog($acct) {
     function Add-Text($text, $y, $font, $muted) {
         $l = New-At (New-Label $text $muted) 22 ($y - 3); $l.Font = $font; $f.Controls.Add($l)
     }
-    $hintFont = New-Object System.Drawing.Font('Segoe UI', 8.5)
-    Add-Text $f.Text 18 (New-Object System.Drawing.Font('Segoe UI Semibold', 13.5)) $false
+    $hintFont = New-Object System.Drawing.Font('Bahnschrift', 8.5)
+    Add-Text $f.Text 18 (New-Object System.Drawing.Font('Bahnschrift SemiBold', 13.5)) $false
     foreach ($t in @(@('Account name', 66), @('Browser', 141), @('Browser profile', 216), @('Game to join', 311), @('Start delay (seconds)', 406), @('After Boss Rush (solo, Abyss)', 501))) {
         Add-Text $t[0] $t[1] $script:FontBold $false
     }
@@ -905,9 +1229,9 @@ function Show-AccountDialog($acct) {
     }
     $cmbBrowser.Add_SelectedIndexChanged({ Update-ProfileList $null })
 
-    $ok = New-Button 'Save account'; $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::White
+    $ok = New-IconButton 'save' 'Save account'; $ok.ForeColor = [System.Drawing.Color]::White
     $ok.AutoSize = $false; $ok.Size = New-Object System.Drawing.Size(138, 36); $ok.Location = New-Object System.Drawing.Point(317, 620)
-    $cancel = New-Button 'Cancel'; $cancel.AutoSize = $false; $cancel.Size = New-Object System.Drawing.Size(82, 36)
+    $cancel = New-IconButton 'cancel' 'Cancel'; $cancel.Size = New-Object System.Drawing.Size(82, 36)
     $cancel.Location = New-Object System.Drawing.Point(227, 620); $cancel.DialogResult = 'Cancel'
     $f.Controls.AddRange(@($cancel, $ok, $x)); $f.CancelButton = $cancel
 
@@ -1203,13 +1527,9 @@ function Update-Tick {
         }
     }
 
-    # RAM (CIM is slowish, refresh every 3rd tick)
-    if ($script:TickCount % 3 -eq 1) {
-        try { $script:FreeGb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1) } catch { }
-    }
+    $script:FreeGb = [Skin]::FreeGb()
     $mb = [int](($procs | Measure-Object WorkingSet64 -Sum).Sum / 1MB)
-    $script:statClients.Value.Text = "$($procs.Count)"
-    $script:statClients.Note.Text = "of $($script:Accounts.Count) account(s)"
+    $script:statClients.Value.Text = "$($procs.Count) / $($script:Accounts.Count)"
     $script:statRam.Value.Text = '{0:N0} MB' -f $mb
     $script:statFree.Value.Text = "$($script:FreeGb) GB"
     $script:statFree.Value.ForeColor = if ($script:FreeGb -gt 0 -and $script:FreeGb -lt $script:Cfg.LowRamGb) { $script:C.Amber } else { $script:C.Fg }
@@ -1217,27 +1537,16 @@ function Update-Tick {
     $script:noteClients.Text = "$($procs.Count) active"
 
     # clients list
-    $sel = @($script:lvClients.SelectedItems | ForEach-Object { $_.Tag.Pid })
-    $script:lvClients.BeginUpdate(); $script:lvClients.Items.Clear()
-    foreach ($p in ($procs | Sort-Object { Get-StartTime $_ })) {
+    Sync-ListRows $script:lvClients @(foreach ($p in ($procs | Sort-Object { Get-StartTime $_ })) {
         $start = Get-StartTime $p
         $up = if ($start) { $ts = $now - $start; '{0}:{1:00}:{2:00}' -f [int][math]::Floor($ts.TotalHours), $ts.Minutes, $ts.Seconds } else { '?' }
         $acctName = ($script:Bindings.GetEnumerator() | Where-Object { $_.Value.Pid -eq $p.Id } | Select-Object -First 1).Key
         $prio = try { [string]$p.PriorityClass } catch { '?' }
         $lg = $script:Logs[$p.Id]
         if ($lg -and $lg.Reason) { $state = "Disconnected: $($lg.Reason)"; $stCol = $script:C.Red } else { $state = 'Running'; $stCol = $script:C.Green }
-        $it = New-Object System.Windows.Forms.ListViewItem([string]$p.Id)
-        [void]$it.SubItems.Add($(if ($acctName) { $acctName } else { '-' }))
-        [void]$it.SubItems.Add($up)
-        [void]$it.SubItems.Add(('{0} MB' -f [int]($p.WorkingSet64 / 1MB)))
-        [void]$it.SubItems.Add($prio)
-        [void]$it.SubItems.Add($p.MainWindowTitle)
-        [void]$it.SubItems.Add($state)
-        $it.Tag = @{ Pid = $p.Id; Color = $stCol; ColorCol = 6 }
-        if ($sel -contains $p.Id) { $it.Selected = $true }
-        [void]$script:lvClients.Items.Add($it)
-    }
-    $script:lvClients.EndUpdate()
+        @{ Key = "$($p.Id)"; Tag = @{ Pid = $p.Id }; Color = $stCol
+           Cells = @("$($p.Id)", $(if ($acctName) { $acctName } else { '-' }), $up, ('{0} MB' -f [int]($p.WorkingSet64 / 1MB)), $prio, $p.MainWindowTitle, $state) }
+    })
 
     Update-AccountList
 
@@ -1251,9 +1560,7 @@ function Update-AccountList {
     $saved = if ($script:Saved -and $now -lt $script:Saved.Until) { $script:Saved.Name } else { $null }
     $script:lblSaved.Text = if ($saved) { "$saved saved" } else { '' }
     $script:noteAccts.Text = "$($script:Accounts.Count) saved"
-    $selA = @($script:lvAccts.SelectedItems | ForEach-Object { $_.Text })
-    $script:lvAccts.BeginUpdate(); $script:lvAccts.Items.Clear()
-    foreach ($a in $script:Accounts) {
+    Sync-ListRows $script:lvAccts @(foreach ($a in $script:Accounts) {
         $n = $a.Name
         if ($script:Bindings.ContainsKey($n)) { $status = "Running (PID $($script:Bindings[$n].Pid))"; $col = $script:C.Green }
         elseif ($script:Due.ContainsKey($n)) { $s = [int][math]::Max(0, ($script:Due[$n] - $now).TotalSeconds); $status = "Launching in ${s}s"; $col = $script:C.Amber }
@@ -1263,18 +1570,10 @@ function Update-AccountList {
             $col = $script:C.Amber
         }
         else { $status = 'Stopped'; $col = $script:C.Muted }
-        $it = New-Object System.Windows.Forms.ListViewItem($n)
-        [void]$it.SubItems.Add("$($a.Browser) / $($a.Profile)")
-        [void]$it.SubItems.Add((Format-Game $a.Url))
-        [void]$it.SubItems.Add($(if ($a.Rejoin) { 'Yes' } else { 'No' }))
-        [void]$it.SubItems.Add($(if ([int]$a.Delay -gt 0) { "$([int]$a.Delay)s" } else { '-' }))
-        [void]$it.SubItems.Add($script:RaidChoices[(Get-RaidIndex $a.Raid)])
-        [void]$it.SubItems.Add($status)
-        $it.Tag = @{ Color = $col; ColorCol = 6; New = ($n -eq $saved) }
-        if ($selA -contains $n) { $it.Selected = $true }
-        [void]$script:lvAccts.Items.Add($it)
-    }
-    $script:lvAccts.EndUpdate()
+        @{ Key = $n; Tag = $null; Color = $col; New = ($n -eq $saved)
+           Cells = @($n, "$($a.Browser) / $($a.Profile)", (Format-Game $a.Url), $(if ($a.Rejoin) { 'Yes' } else { 'No' }),
+                     $(if ([int]$a.Delay -gt 0) { "$([int]$a.Delay)s" } else { '-' }), $script:RaidChoices[(Get-RaidIndex $a.Raid)], $status) }
+    })
 }
 
 # Highlights the account that was just added or edited for a few seconds.
@@ -1314,106 +1613,121 @@ function Build-Form {
         $g
     }
     $gap = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
-    $tl = New-Grid @(, @('Percent', 100)) @(@('Absolute', 80), @('Percent', 60), @('Percent', 40), @('Absolute', 196))
+    $tl = New-Grid @(, @('Percent', 100)) @(@('Absolute', 54), @('Percent', 50), @('Percent', 50), @('Absolute', 196))
     $tl.Padding = New-Object System.Windows.Forms.Padding(14)
     $form.Controls.Add($tl)
 
-    # status strip: multi-instance card + numbers
-    $strip = New-Grid @(@('Percent', 100), @('Absolute', 160), @('Absolute', 160), @('Absolute', 160)) @(, @('Percent', 100))
-    $strip.Margin = $gap
-    $script:cardLock = New-Card
-    $script:lblLockTitle = New-At (New-Label '' $false) 14 11; $script:lblLockTitle.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 12.5)
-    $script:lblLock = New-At (New-Label '' $true) 16 40
-    $script:btnLock = New-Button 'Turn on'; $script:btnLock.MinimumSize = New-Object System.Drawing.Size(96, 32)
-    $lockRight = New-Flow; $lockRight.Dock = 'Right'; $lockRight.Width = 116; $lockRight.Padding = New-Object System.Windows.Forms.Padding(0, 14, 0, 0)
-    $lockRight.Controls.Add($script:btnLock)
-    $script:btnLock.Add_Click({ Toggle-Lock })
-    $script:cardLock.Controls.AddRange(@($script:lblLockTitle, $script:lblLock, $lockRight))
-    $strip.Controls.Add($script:cardLock, 0, 0)
-    $script:statClients = New-Stat 'Clients running'; $script:statRam = New-Stat 'Roblox RAM'; $script:statFree = New-Stat 'Free RAM'
-    $script:statRam.Note.Text = 'all clients'; $script:statFree.Note.Text = "warns under $($script:Cfg.LowRamGb) GB"
-    $strip.Controls.Add($script:statClients.Card, 1, 0); $strip.Controls.Add($script:statRam.Card, 2, 0); $strip.Controls.Add($script:statFree.Card, 3, 0)
+    # status strip: multi-instance switch on the left, numbers on the right
+    $strip = New-Card; $strip.Margin = $gap
+    $left = New-Flow; $left.Dock = 'Fill'; $left.Padding = New-Object System.Windows.Forms.Padding(11, 5, 0, 0)
+    $script:tglLock = New-LockButton
+    $script:tglLock.Add_Click({ Toggle-Lock })
+    $left.Controls.Add($script:tglLock)
+    $right = New-Flow; $right.Dock = 'Right'; $right.AutoSize = $true; $right.AutoSizeMode = 'GrowAndShrink'
+    $right.Padding = New-Object System.Windows.Forms.Padding(0, 9, 11, 0)
+    function New-Stat($title) {
+        $t = New-Label $title $true; $t.Margin = New-Object System.Windows.Forms.Padding(18, 0, 4, 0)
+        $v = New-Label '' $false; $v.Font = $script:FontBold; $v.Margin = New-Object System.Windows.Forms.Padding(0)
+        $right.Controls.AddRange(@($t, $v))
+        @{ Value = $v }
+    }
+    $script:statClients = New-Stat 'Clients:'; $script:statRam = New-Stat 'Roblox RAM:'; $script:statFree = New-Stat 'Free RAM:'
+    $strip.Controls.Add($left); $strip.Controls.Add($right)
     $tl.Controls.Add($strip, 0, 0)
 
     # accounts
     $pa = New-Card; $pa.Margin = $gap
     $script:lvAccts = New-DarkList @(@('Account', 150), @('Browser / profile', 180), @('Game', 190), @('Auto-rejoin', 95), @('Delay', 65), @('After Rush', 140), @('Status', 220))
-    $bAdd = New-Button 'Add'; $bEdit = New-Button 'Edit'; $bDup = New-Button 'Duplicate'; $bDel = New-Button 'Remove'; $bDel.ForeColor = $script:C.Red
-    $bStop = New-Button 'Stop'; $bLaunch = New-Button 'Launch'
-    $bLaunchAll = New-Button 'Launch all'; $bLaunchAll.BackColor = $script:C.Accent; $bLaunchAll.ForeColor = [System.Drawing.Color]::White
+    $bAdd = New-IconButton 'add' 'Add account'; $bEdit = New-IconButton 'edit' 'Edit account'; $bDup = New-IconButton 'duplicate' 'Duplicate account'
+    $bDel = New-IconButton 'remove' 'Remove account'; $bDel.ForeColor = $script:C.Red
+    $bStop = New-IconButton 'stop' 'Stop'; $bLaunch = New-IconButton 'launch' 'Launch'
+    $bLaunchAll = New-IconButton 'launch-all' 'Launch all'; $bLaunchAll.ForeColor = [System.Drawing.Color]::White; $bLaunchAll.Size = New-Object System.Drawing.Size(48, 34); $bLaunchAll.Margin = New-Object System.Windows.Forms.Padding(8, 0, 0, 0)
     $headA = New-CardHead 'Accounts' @($bAdd, $bEdit, $bDup, $bDel, $bStop, $bLaunch, $bLaunchAll)
     $script:noteAccts = $headA.Note
     $script:lblSaved = New-Label '' $false; $script:lblSaved.Font = $script:FontBold; $script:lblSaved.ForeColor = $script:C.Green
     $script:lblSaved.Margin = New-Object System.Windows.Forms.Padding(4, 9, 0, 0); $script:lblSaved.UseMnemonic = $false
     $script:noteAccts.Parent.Controls.Add($script:lblSaved)
     $opt = New-Flow; $opt.Dock = 'Bottom'; $opt.Height = 36; $opt.Padding = New-Object System.Windows.Forms.Padding(9, 4, 0, 0)
-    $script:chkRejoin = New-Toggle 'Auto-rejoin after' ([bool]$script:Cfg.Rejoin); $script:chkRejoin.Margin = New-Object System.Windows.Forms.Padding(0, 3, 4, 0)
+    $script:chkRejoin = New-Toggle 'Rejoin after' ([bool]$script:Cfg.Rejoin); $script:chkRejoin.Margin = New-Object System.Windows.Forms.Padding(0, 3, 4, 0)
     function New-Num($min, $max, $value, $width) {
         $n = New-Object System.Windows.Forms.NumericUpDown; $n.Minimum = $min; $n.Maximum = $max; $n.Width = $width
-        $n.Value = $value; $n.BackColor = $script:C.Bg; $n.ForeColor = $script:C.Fg; $n.BorderStyle = 'FixedSingle'
-        $n.Margin = New-Object System.Windows.Forms.Padding(0, 3, 0, 0)
+        $n.Value = $value
         $n
     }
     $script:numDelay = New-Num 3 600 ([int]$script:Cfg.DelaySec) 56
     $script:numMax = New-Num 1 50 ([int]$script:Cfg.MaxTries) 50
-    $l1 = New-Label 's, up to' $false; $l1.Margin = New-Object System.Windows.Forms.Padding(6, 6, 6, 0)
-    $l2 = New-Label 'tries' $false; $l2.Margin = New-Object System.Windows.Forms.Padding(6, 6, 28, 0)
-    $script:chkClose = New-Toggle 'Close browser window once game opens' ([bool]$script:Cfg.CloseBrowser); $script:chkClose.Margin = New-Object System.Windows.Forms.Padding(0, 3, 28, 0)
-    $script:chkAuto = New-Toggle 'Launch all accounts on start' ([bool]$script:Cfg.AutoLaunch); $script:chkAuto.Margin = New-Object System.Windows.Forms.Padding(0, 3, 0, 0)
-    $opt.Controls.AddRange(@($script:chkRejoin, $script:numDelay, $l1, $script:numMax, $l2, $script:chkClose, $script:chkAuto))
-    $pa.Controls.Add($script:lvAccts); $pa.Controls.Add($opt); $pa.Controls.Add($headA.Panel)
+    $pickDelay = New-NumberChoice $script:numDelay 's' @(3, 5, 10, 15, 20, 30, 45, 60, 120, 300, 600)
+    $pickMax = New-NumberChoice $script:numMax 'tries' @(1, 2, 3, 5, 10, 20, 50)
+    $pickMax.Margin = New-Object System.Windows.Forms.Padding(10, 2, 30, 0)
+    $script:chkClose = New-Toggle 'Close browser' ([bool]$script:Cfg.CloseBrowser); $script:chkClose.Margin = New-Object System.Windows.Forms.Padding(0, 3, 28, 0)
+    $script:chkAuto = New-Toggle 'Launch on start' ([bool]$script:Cfg.AutoLaunch); $script:chkAuto.Margin = New-Object System.Windows.Forms.Padding(0, 3, 0, 0)
+    $opt.Controls.AddRange(@($script:chkRejoin, $pickDelay, $pickMax, $script:chkClose, $script:chkAuto))
+    $pa.Controls.Add((New-SlimScroll $script:lvAccts 26)); $pa.Controls.Add($opt); $pa.Controls.Add($headA.Panel)
     $tl.Controls.Add($pa, 0, 1)
 
     # running clients
     $pc = New-Card; $pc.Margin = $gap
     $script:lvClients = New-DarkList @(@('PID', 80), @('Account', 160), @('Uptime', 90), @('RAM', 95), @('Priority', 115), @('Window', 190), @('Status', 300))
-    $bClose = New-Button 'Close selected'; $bCloseAll = New-Button 'Close all'; $bCloseAll.ForeColor = $script:C.Red
-    $script:cmbScreen = New-Object System.Windows.Forms.ComboBox; $script:cmbScreen.DropDownStyle = 'DropDownList'; $script:cmbScreen.FlatStyle = 'Flat'
-    $script:cmbScreen.Width = 240; $script:cmbScreen.BackColor = $script:C.Btn; $script:cmbScreen.ForeColor = $script:C.Fg; $script:cmbScreen.Margin = New-Object System.Windows.Forms.Padding(6, 3, 0, 0)
+    $bClose = New-IconButton 'close-selected' 'Close selected client'; $bCloseAll = New-IconButton 'close-all' 'Close all clients'; $bCloseAll.ForeColor = $script:C.Red
+    $script:cmbScreen = New-Object System.Windows.Forms.ComboBox; $script:cmbScreen.DropDownStyle = 'DropDownList'
     Update-Screens
-    $bTile = New-Button 'Tile windows'
-    $headC = New-CardHead 'Running clients' @($bClose, $bCloseAll, $script:cmbScreen, $bTile)
+    $pickScreen = New-ChoiceButton @{ Combo = $script:cmbScreen }
+    $pickScreen.Margin = New-Object System.Windows.Forms.Padding(14, 3, 10, 0)
+    Update-Choice $pickScreen
+    $pickScreen.Add_Click({ param($s, $e)
+        Update-Screens; Update-Choice $s
+        Show-DarkMenu $s @($s.Tag.Combo.Items) $s.Tag.Combo.SelectedIndex
+    })
+    $bTile = New-IconButton 'tile' 'Tile windows'
+    $headC = New-CardHead 'Clients' @($bClose, $bCloseAll, $pickScreen, $bTile)
     $script:noteClients = $headC.Note
-    $pc.Controls.Add($script:lvClients); $pc.Controls.Add($headC.Panel)
+    $pc.Controls.Add((New-SlimScroll $script:lvClients 26)); $pc.Controls.Add($headC.Panel)
     $tl.Controls.Add($pc, 0, 2)
 
     # bottom row: Boss Rush, app settings, log
     $bottom = New-Grid @(@('Absolute', 350), @('Absolute', 200), @('Percent', 100)) @(, @('Percent', 100))
     $boss = New-Card; $boss.Margin = New-Object System.Windows.Forms.Padding(0, 0, 10, 0)
-    $script:chkBoss = New-Toggle 'Auto Boss Rush (1h)' ([bool]$script:Cfg.BossRush); $script:chkBoss.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
+    $script:chkBoss = New-Toggle 'Auto 1h' ([bool]$script:Cfg.BossRush); $script:chkBoss.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
     $headB = New-CardHead 'Boss Rush' @($script:chkBoss)
     $script:lblBoss = New-Object System.Windows.Forms.Label
     $script:lblBoss.Dock = 'Top'; $script:lblBoss.Height = 38; $script:lblBoss.Padding = New-Object System.Windows.Forms.Padding(9, 0, 9, 0)
-    $script:lblBoss.Font = New-Object System.Drawing.Font('Segoe UI', 8.5); $script:lblBoss.ForeColor = $script:C.Muted
+    $script:lblBoss.Font = New-Object System.Drawing.Font('Bahnschrift', 8.5); $script:lblBoss.ForeColor = $script:C.Muted
     $script:lblTimers = New-Object System.Windows.Forms.Label
     $script:lblTimers.Dock = 'Fill'; $script:lblTimers.Padding = New-Object System.Windows.Forms.Padding(9, 2, 9, 0); $script:lblTimers.UseMnemonic = $false
     $bossBtns = New-Flow; $bossBtns.Dock = 'Bottom'; $bossBtns.Height = 34; $bossBtns.Padding = New-Object System.Windows.Forms.Padding(3, 0, 0, 0)
-    $script:btnBossRec = New-Button 'Record steps'; $bBossClear = New-Button 'Clear steps'; $script:btnBossRun = New-Button 'Replay steps'
+    $script:btnBossRec = New-IconButton 'record' 'Record steps'; $bBossClear = New-IconButton 'clear' 'Clear steps'; $script:btnBossRun = New-IconButton 'replay' 'Replay steps'
     $bossBtns.Controls.AddRange(@($script:btnBossRec, $script:btnBossRun, $bBossClear))
     $boss.Controls.Add($script:lblTimers); $boss.Controls.Add($script:lblBoss); $boss.Controls.Add($headB.Panel); $boss.Controls.Add($bossBtns)
     $bottom.Controls.Add($boss, 0, 0)
 
     $appCard = New-Card; $appCard.Margin = New-Object System.Windows.Forms.Padding(0, 0, 10, 0)
-    $headS = New-CardHead 'App settings' $null
+    $headS = New-CardHead 'Settings' $null
     $opts = New-Flow; $opts.Dock = 'Fill'; $opts.FlowDirection = 'TopDown'; $opts.Padding = New-Object System.Windows.Forms.Padding(9, 2, 0, 0)
-    $script:chkPrio = New-Toggle 'Lower client priority' ([bool]$script:Cfg.LowPriority)
-    $script:chkTray = New-Toggle 'Minimize to tray' ([bool]$script:Cfg.MinTray)
-    $script:chkWin = New-Toggle 'Start with Windows' (Get-Autostart)
+    $script:chkPrio = New-Toggle 'Low priority' ([bool]$script:Cfg.LowPriority)
+    $script:chkTray = New-Toggle 'Tray' ([bool]$script:Cfg.MinTray)
+    $script:chkWin = New-Toggle 'Autostart' (Get-Autostart)
     $opts.Controls.AddRange(@($script:chkPrio, $script:chkTray, $script:chkWin))
     $appCard.Controls.Add($opts); $appCard.Controls.Add($headS.Panel)
     $bottom.Controls.Add($appCard, 1, 0)
 
     $logCard = New-Card
-    $headL = New-CardHead 'Activity log' $null
+    $headL = New-CardHead 'Log' $null
     $script:txtLog = New-Object System.Windows.Forms.RichTextBox
     $script:txtLog.ReadOnly = $true; $script:txtLog.ScrollBars = 'Vertical'; $script:txtLog.Dock = 'Fill'; $script:txtLog.DetectUrls = $false
     $script:txtLog.BackColor = $script:C.Panel; $script:txtLog.ForeColor = $script:C.Muted; $script:txtLog.Font = $script:FontMono; $script:txtLog.BorderStyle = 'None'
     $logPad = New-Object System.Windows.Forms.Panel; $logPad.Dock = 'Fill'; $logPad.Padding = New-Object System.Windows.Forms.Padding(9, 0, 3, 0)
-    $logPad.Controls.Add($script:txtLog)
+    $logPad.Controls.Add((New-SlimScroll $script:txtLog 0))
     $logCard.Controls.Add($logPad); $logCard.Controls.Add($headL.Panel)
     $script:txtLog.BackColor = $script:C.Panel
     $bottom.Controls.Add($logCard, 2, 0)
     $tl.Controls.Add($bottom, 0, 3)
+
+    $hints = @(
+        @($script:chkRejoin, 'Auto-rejoin when a client closes or disconnects'), @($script:numDelay, 'Seconds to wait before rejoining'),
+        @($script:numMax, 'Rejoin tries in a row'), @($script:chkClose, 'Close the browser window once the game opens'),
+        @($script:chkAuto, 'Launch all accounts when the manager starts'), @($script:chkPrio, 'Run Roblox clients at lower priority'),
+        @($script:chkTray, 'Minimize to the tray'), @($script:chkWin, 'Start with Windows'), @($script:chkBoss, 'Auto Boss Rush every hour'))
+    foreach ($h in $hints) { $script:Tips.SetToolTip($h[0], $h[1]) }
 
     # ---- actions
     $bClose.Add_Click({
@@ -1495,7 +1809,6 @@ function Build-Form {
         if ($script:Boss.Running) { $script:Boss.Abort = $true }
         else { Invoke-BossRush 'manual' }
     })
-    $script:cmbScreen.Add_DropDown({ Update-Screens })
 
     # ---- tray icon
     $script:notify = New-Object System.Windows.Forms.NotifyIcon
@@ -1544,7 +1857,7 @@ function Build-Form {
     })
     $form.Add_Shown({
         if (Enable-Lock) { Write-Log 'Multi-instance lock acquired. Add accounts below, or launch Roblox yourself.' }
-        else { Write-Log 'Roblox is already running, so the lock is OFF. Click Turn on to close it and turn the lock on.' }
+        else { Write-Log 'Roblox is already running, so the lock is OFF. Click Multi-instance to close it and turn the lock on.' }
         Update-LockUi
         try { Update-Tick } catch { Write-Log "Update error: $($_.Exception.Message)" }
         $script:timer.Start()
