@@ -1,4 +1,4 @@
-# Multi Roblox Manager - GUI
+﻿# Multi Roblox Manager - GUI
 #
 # * Holds Roblox's singleton mutex so more than one client can run (same trick as multi_roblox.ps1).
 # * Shows every running client (RAM, uptime, priority) and lets you close them.
@@ -9,7 +9,8 @@
 # It does not inject into or modify Roblox. It does NOT touch Roblox's human-verification prompts - you still
 # have to complete those yourself.
 param([string]$Snapshot,   # dev/test only: saves a screenshot of the window to this path and exits
-      [switch]$Minimized)  # used by "Start with Windows"
+      [switch]$Minimized,  # used by "Start with Windows"
+      [switch]$TileOnly)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -19,15 +20,18 @@ $script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
                        RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
-                       BossRush = $false; BossOffset = 2 }                       # Boss Rush: click the recorded steps in every client at the top of each hour (+BossOffset s)
+                       BossRush = $false }
 $script:BossSteps  = New-Object System.Collections.ArrayList   # hashtables: X, Y (0..1 of the client area), Wait (ms to wait after the click)
-$script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; LastKey = ''; LastClick = $null; WasDown = $false }
+$script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; LastClick = $null; WasDown = $false }
+. (Join-Path $PSScriptRoot 'BossSchedule.ps1')
 $script:InTick     = $false
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
 $script:Bindings   = @{}   # account name -> @{ Pid; At }
 $script:Pending    = New-Object System.Collections.ArrayList   # @{ Name; Time; Hinted } launches waiting for a client
 $script:Queue      = New-Object System.Collections.ArrayList   # @{ Name; NotBefore } accounts waiting for their turn to launch (one at a time)
+$script:LaunchAfter = [datetime]::MinValue
+$script:InstallerBusy = $false
 $script:Due        = @{}   # account name -> datetime to (re)launch at
 $script:CloseQueue = New-Object System.Collections.ArrayList   # @{ Name; Hwnd; At } browser windows to close once their game has opened
 $script:Tries      = @{}   # account name -> rejoin attempts used
@@ -193,11 +197,13 @@ public static class Tiler {
             return list.ToArray();
         } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
     }
-    public static void Place(IntPtr hwnd, int x, int y, int w, int h) {
+    public static void Place(IntPtr hwnd, int x, int y, int w, int h, bool bringForward) {
         IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
             if (IsIconic(hwnd) || IsZoomed(hwnd)) ShowWindow(hwnd, 9);          // SW_RESTORE
-            SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, 0x0004 | 0x0010 | 0x0040); // NOZORDER | NOACTIVATE | SHOWWINDOW
+            uint flags = 0x0010 | 0x0040; // NOACTIVATE | SHOWWINDOW
+            if (!bringForward) flags |= 0x0004; // NOZORDER; otherwise use HWND_TOP
+            if (!SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, flags)) throw new InvalidOperationException("Could not tile Roblox window " + hwnd);
         } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
     }
 }
@@ -229,7 +235,10 @@ function Import-Config {
     if (-not (Test-Path $script:ConfigPath)) { return }
     try {
         $j = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
-        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'BossOffset') { if ($null -ne $j.$k) { $script:Cfg[$k] = $j.$k } }
+        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush') { if ($null -ne $j.$k) { $script:Cfg[$k] = $j.$k } }
+        # Old versions used BossRush for hourly replay of recorded clicks.
+        if ($null -eq $j.BossNext) { $script:Cfg.BossRush = $false }
+        Import-BossDeadlines $j.BossNext ([datetime]::UtcNow)
         foreach ($s in @($j.BossSteps)) {
             if ($s -and $null -ne $s.X -and $null -ne $s.Y) { [void]$script:BossSteps.Add(@{ X = [double]$s.X; Y = [double]$s.Y; Wait = [int]$s.Wait }) }
         }
@@ -239,7 +248,7 @@ function Import-Config {
                 $real = Resolve-ProfileFolder ([string]$a.Browser) $prof   # fixes accounts saved with a display name like "roblox 3"
                 if ($real) { $prof = $real }
                 [void]$script:Accounts.Add(@{ Name = [string]$a.Name; Browser = [string]$a.Browser; Profile = $prof
-                                              Url = [string]$a.Url; Rejoin = [bool]$a.Rejoin; Delay = [int]$a.Delay })
+                                              Url = [string]$a.Url; Rejoin = [bool]$a.Rejoin; Delay = [int]$a.Delay; Raid = Get-RaidIndex $a.Raid })
             }
         }
     } catch { }
@@ -250,13 +259,14 @@ function Save-Config {
     $o = @{ LowPriority = [bool]$script:chkPrio.Checked; Rejoin = [bool]$script:chkRejoin.Checked
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
-            BossRush = [bool]$script:chkBoss.Checked; BossOffset = [int]$script:numBossOff.Value; BossSteps = @($script:BossSteps)
+            BossRush = [bool]$script:chkBoss.Checked; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
             Accounts = @($script:Accounts) }
     $o | ConvertTo-Json -Depth 5 | Set-Content -Path $script:ConfigPath -Encoding UTF8
 }
 
 # ---------------------------------------------------------------- helpers
 function Write-Log($msg) {
+    if ($TileOnly) { Write-Host $msg; return }
     $line = '[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $msg
     $script:txtLog.AppendText($line + "`r`n")
     if ($script:txtLog.TextLength -gt 20000) { $script:txtLog.Text = $script:txtLog.Text.Substring(10000) }
@@ -390,7 +400,7 @@ function Start-AllAccounts($interactive) {
     foreach ($a in $script:Accounts) {
         if (-not $script:Bindings.ContainsKey($a.Name)) { $script:Tries[$a.Name] = 0; if (Add-ToQueue $a ([int]$a.Delay)) { $i++ } }
     }
-    if ($i) { Write-Log "Queued $i account(s). They start one at a time; each waits for the previous client to appear." }
+    if ($i) { Write-Log "Queued $i account(s). Checking startup before launching the next account." }
 }
 
 # ---------------------------------------------------------------- disconnect detection (reads Roblox's own log files)
@@ -448,21 +458,46 @@ function Update-Screens {
     if ($keep -ge 0 -and $keep -lt $script:cmbScreen.Items.Count) { $script:cmbScreen.SelectedIndex = $keep } elseif ($script:cmbScreen.Items.Count) { $script:cmbScreen.SelectedIndex = $primary }
 }
 
-function Invoke-Tile($procs) {   # $procs is only passed by tests; normally every Roblox client window is tiled
+function Invoke-Tile($procs) {
     $mons = [Tiler]::GetMonitors()
     if (-not $mons.Count) { Write-Log 'Could not read the monitor layout.'; return }
-    $idx = $script:cmbScreen.SelectedIndex; if ($idx -lt 0 -or $idx -ge $mons.Count) { $idx = 0 }
+    if ($TileOnly) {
+        $idx = 0
+        for ($j = 0; $j -lt $mons.Count; $j++) {
+            if ($mons[$j][4]) { $idx = $j; break }
+        }
+    } else {
+        $idx = $script:cmbScreen.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge $mons.Count) { $idx = 0 }
+    }
     $m = $mons[$idx]
     if (-not $procs) { $procs = Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue }
     $wins = @($procs | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Sort-Object { Get-StartTime $_ })
     if (-not $wins.Count) { Write-Log 'No Roblox windows to tile.'; return }
     $n = $wins.Count
+    if ($n -eq 4) {
+        # Raise the lower pair by 80 pixels on a 1080-pixel work area.
+        $width = $m[2] - $m[0]
+        $height = $m[3] - $m[1]
+        $leftWidth = [int][math]::Floor($width / 2)
+        $offset = [int]($height * 460 / 1080)
+        $tileHeight = $height - $offset
+        # Raise all four above other apps, bottom pair last so it covers the overlap.
+        for ($row = 0; $row -lt 2; $row++) {
+            $y = $m[1] + $row * $offset
+            [Tiler]::Place($wins[2 * $row].MainWindowHandle, $m[0], $y, $leftWidth, $tileHeight, $true)
+            [Tiler]::Place($wins[2 * $row + 1].MainWindowHandle, $m[0] + $leftWidth, $y, $width - $leftWidth, $tileHeight, $true)
+        }
+        Write-Log "Tiled 4 windows on screen $($idx + 1). Lower row starts $offset px from the top."
+        return $true
+    }
     $cols = [int][math]::Ceiling([math]::Sqrt($n)); $rows = [int][math]::Ceiling($n / $cols)
     $cw = [int](($m[2] - $m[0]) / $cols); $ch = [int](($m[3] - $m[1]) / $rows)
     for ($i = 0; $i -lt $n; $i++) {
-        [Tiler]::Place($wins[$i].MainWindowHandle, $m[0] + ($i % $cols) * $cw, $m[1] + [int][math]::Floor($i / $cols) * $ch, $cw, $ch)
+        [Tiler]::Place($wins[$i].MainWindowHandle, $m[0] + ($i % $cols) * $cw, $m[1] + [int][math]::Floor($i / $cols) * $ch, $cw, $ch, $false)
     }
     Write-Log "Tiled $n window(s) in a ${cols}x${rows} grid on screen $($idx + 1)."
+    return $true
 }
 
 # ---------------------------------------------------------------- mutex lock
@@ -579,7 +614,7 @@ function Show-AccountDialog($acct) {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = if ($acct) { 'Edit account' } else { 'Add account' }
     $f.StartPosition = 'CenterParent'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.ClientSize = New-Object System.Drawing.Size(470, 432); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:Font
+    $f.ClientSize = New-Object System.Drawing.Size(470, 496); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:Font
 
     function Add-Field($text, $y, $ctl, $hint) {
         $l = New-Label $text $false; $l.Location = New-Object System.Drawing.Point(18, $y); $f.Controls.Add($l)
@@ -606,9 +641,15 @@ function Show-AccountDialog($acct) {
     $chk.Text = 'Auto-rejoin this account when its client closes or disconnects'; $chk.AutoSize = $true; $chk.Location = New-Object System.Drawing.Point(18, 346); $chk.ForeColor = $script:C.Fg
     $f.Controls.Add($chk)
 
+    $raid = New-Object System.Windows.Forms.ComboBox
+    $raid.DropDownStyle = 'DropDownList'
+    $raid.Items.AddRange($script:RaidChoices)
+    Add-Field 'After Boss Rush (solo, Abyss)' 380 $raid $null
+    $raid.SelectedIndex = Get-RaidIndex $acct.Raid
+
     # handlers must NOT use GetNewClosure(): that gives them a private $script: scope and the result would be lost
     $script:dlgResult = $null
-    $script:dlg = @{ Form = $f; Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @(); Game = $txtGame; Rejoin = $chk; Delay = $numDelayAcct; Editing = $acct }
+    $script:dlg = @{ Form = $f; Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @(); Game = $txtGame; Rejoin = $chk; Delay = $numDelayAcct; Raid = $raid; Editing = $acct }
     if ($acct) {
         $txtName.Text = $acct.Name; $cmbBrowser.SelectedItem = $acct.Browser; $txtGame.Text = $acct.Url; $chk.Checked = $acct.Rejoin
         $numDelayAcct.Value = [math]::Min(3600, [math]::Max(0, [int]$acct.Delay))
@@ -619,8 +660,8 @@ function Show-AccountDialog($acct) {
     }
     $cmbBrowser.Add_SelectedIndexChanged({ Update-ProfileList $null })
 
-    $ok = New-Button 'Save'; $ok.BackColor = $script:C.Accent; $ok.Location = New-Object System.Drawing.Point(290, 386); $ok.MinimumSize = New-Object System.Drawing.Size(80, 32)
-    $cancel = New-Button 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(376, 386); $cancel.MinimumSize = New-Object System.Drawing.Size(76, 32)
+    $ok = New-Button 'Save'; $ok.BackColor = $script:C.Accent; $ok.Location = New-Object System.Drawing.Point(290, 450); $ok.MinimumSize = New-Object System.Drawing.Size(80, 32)
+    $cancel = New-Button 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(376, 450); $cancel.MinimumSize = New-Object System.Drawing.Size(76, 32)
     $cancel.DialogResult = 'Cancel'
     $f.Controls.AddRange(@($ok, $cancel)); $f.CancelButton = $cancel
 
@@ -634,7 +675,7 @@ function Show-AccountDialog($acct) {
         elseif (-not $profile) { $err = 'Pick a browser profile. (If the list is empty, open that browser once so it creates its profiles.)' }
         elseif (-not $url) { $err = 'Game must be a place ID or a https://www.roblox.com/... link.' }
         if ($err) { [System.Windows.Forms.MessageBox]::Show($err, 'Multi Roblox') | Out-Null; return }
-        $script:dlgResult = @{ Name = $name; Browser = [string]$d.Browser.SelectedItem; Profile = $profile; Url = $url; Rejoin = [bool]$d.Rejoin.Checked; Delay = [int]$d.Delay.Value }
+        $script:dlgResult = @{ Name = $name; Browser = [string]$d.Browser.SelectedItem; Profile = $profile; Url = $url; Rejoin = [bool]$d.Rejoin.Checked; Delay = [int]$d.Delay.Value; Raid = $d.Raid.SelectedIndex }
         $d.Form.DialogResult = 'OK'
     })
 
@@ -654,11 +695,11 @@ function Wait-Ui($ms) {   # sleeps but keeps the window responsive; the Cancel b
 function Set-BossUi {
     $n = $script:BossSteps.Count
     if ($script:Boss.Recording) { $script:lblBoss.Text = "Recording... $n step(s). Click through the menus in Roblox, then press Stop (or F8)."; $script:lblBoss.ForeColor = $script:C.Amber; return }
-    if ($script:Boss.Running)   { $script:lblBoss.Text = 'Running the Boss Rush clicks...'; $script:lblBoss.ForeColor = $script:C.Amber; return }
-    $next = (Get-Date).Date.AddHours((Get-Date).Hour + 1).AddSeconds([int]$script:numBossOff.Value)
-    if (-not $n) { $script:lblBoss.Text = 'No steps yet: press Record steps.'; $script:lblBoss.ForeColor = $script:C.Muted }
-    elseif ($script:chkBoss.Checked) { $script:lblBoss.Text = "$n step(s). Next run at $($next.ToString('HH:mm:ss'))."; $script:lblBoss.ForeColor = $script:C.Green }
-    else { $script:lblBoss.Text = "$n step(s). Hourly run is off."; $script:lblBoss.ForeColor = $script:C.Muted }
+    if ($script:Boss.Running)   { $script:lblBoss.Text = 'Running Boss Rush / raid checks...'; $script:lblBoss.ForeColor = $script:C.Amber; return }
+    $script:btnBossRun.Enabled = !$script:chkBoss.Checked
+    $script:btnBossRec.Enabled = !$script:chkBoss.Checked
+    if ($script:chkBoss.Checked) { $script:lblBoss.Text = 'Auto on - tiles windows and checks each account.'; $script:lblBoss.ForeColor = $script:C.Green }
+    else { $script:lblBoss.Text = "Auto off. Manual recording: $n step(s)."; $script:lblBoss.ForeColor = $script:C.Muted }
 }
 
 function Invoke-BossRush($why) {
@@ -686,7 +727,7 @@ function Invoke-BossRush($why) {
         }
         if ($script:Boss.Abort) { Write-Log 'Boss Rush: cancelled.' }
     } finally {
-        $script:Boss.Running = $false; $script:btnBossRun.Text = 'Run now'; Set-BossUi
+        $script:Boss.Running = $false; $script:btnBossRun.Text = 'Replay steps'; Set-BossUi
     }
 }
 
@@ -774,30 +815,71 @@ function Update-Tick {
         }
     }
 
+    # Window creation can precede installer shutdown. Gate both launches and page retries.
+    $installing = $false
+    if ($script:Pending.Count -or $script:Queue.Count -or $script:InstallerBusy) {
+        $installing = @(Get-Process -Name RobloxPlayerInstaller,RobloxPlayerLauncher,RobloxInstaller,RobloxPlayerInstallerBeta -ErrorAction SilentlyContinue).Count -gt 0
+        if ($installing) {
+            if (-not $script:InstallerBusy) { Write-Log 'Waiting for the Roblox installer to finish. Dismiss any installer error dialog to continue.' }
+            $script:LaunchAfter = $now.AddSeconds(10)
+        } elseif ($script:InstallerBusy) {
+            $script:LaunchAfter = $now.AddSeconds(10)
+            Write-Log 'Roblox installer exited. Waiting for startup to finish.'
+        }
+        $script:InstallerBusy = $installing
+    }
+
     # bind freshly started clients to the account we just launched
     foreach ($pend in @($script:Pending)) {
-        if (($now - $pend.Time).TotalSeconds -gt 120) {
-            [void]$script:Pending.Remove($pend)
-            Write-Log "No Roblox client appeared for '$($pend.Name)' within 2 minutes (a browser prompt or a verification check may be waiting). Not retrying automatically."
-            continue
-        }
         Resolve-PendingWindow $pend   # remember this launch's browser window early, before anything else can open one
         $bound = @($script:Bindings.Values | ForEach-Object { $_.Pid })
-        # prefer a process that has a game window; a windowless one is likely Roblox's tray/lobby helper (accepted anyway after 45 s)
+        # A windowless process can still be starting. Do not count it as a game or retry over it.
         $age = ($now - $pend.Time).TotalSeconds
-        $cand = $procs | Where-Object { ($bound -notcontains $_.Id) -and ((Get-StartTime $_) -gt $pend.Time.AddSeconds(-2)) -and ($_.MainWindowHandle -ne [IntPtr]::Zero -or $age -gt 45) } |
+        if ($installing) { $pend.SawInstaller = $true }
+        $newPlayers = @($procs | Where-Object { ($bound -notcontains $_.Id) -and ((Get-StartTime $_) -gt $pend.Time.AddSeconds(-2)) })
+        $cand = $newPlayers | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
                 Sort-Object { Get-StartTime $_ } | Select-Object -First 1
         if ($cand) {
+            # The first player can show a temporary window during an update. Keep the
+            # browser open and follow a replacement PID before advancing the batch.
+            if ($pend.ColdStart) {
+                if ($installing) { $pend.StableSince = $null; continue }
+                if ($pend.CandidateId -ne $cand.Id -or -not $pend.StableSince) {
+                    if ($pend.CandidateId) { $pend.Replaced = $true }
+                    $pend.CandidateId = $cand.Id
+                    $pend.StableSince = $now
+                    $pend.CheckSeconds = if ($pend.SawInstaller -or $pend.Replaced) { 20 } else { 8 }
+                    Write-Log "'$($pend.Name)': checking first window (PID $($cand.Id)) for $($pend.CheckSeconds) seconds."
+                    continue
+                }
+                if (($now - $pend.StableSince).TotalSeconds -lt $pend.CheckSeconds) { continue }
+            }
             $script:Bindings[$pend.Name] = @{ Pid = $cand.Id; At = $now }
+            # Advance a normal batch on the next tick. Keep the last client's
+            # loading time before Boss Rush and the longer installer handoff.
+            $gap = if ($script:Queue.Count -and !$pend.SawInstaller -and !$pend.Replaced) { 2 } else { 10 }
+            $script:LaunchAfter = $now.AddSeconds($gap)
             if ($script:chkClose.Checked -and $pend.Hwnd) { [void]$script:CloseQueue.Add(@{ Name = $pend.Name; Hwnd = $pend.Hwnd; At = $now.AddSeconds(5) }) }   # short wait so the browser can finish handing off to Roblox
             [void]$script:Pending.Remove($pend)
             Write-Log "'$($pend.Name)' is running (PID $($cand.Id))."
+            Sync-BossBinding $pend.Name $cand ([datetime]::UtcNow)
         } else {
-            # the game page sometimes loads without starting Roblox; refreshing the same link fixes it
-            if ($script:Cfg.RefreshTries -gt 0 -and $pend.Refreshes -lt $script:Cfg.RefreshTries -and $age -gt ([double]$script:Cfg.RefreshSec * ($pend.Refreshes + 1))) {
-                Invoke-PendingRefresh $pend
+            if ($pend.StableSince) {
+                Write-Log "'$($pend.Name)': first window disappeared. Waiting for a replacement."
+                $pend.StableSince = $null
+                $script:LaunchAfter = $now.AddSeconds(10)
             }
-            if (-not $pend.Hinted -and $age -gt 30) {
+            if ($age -gt 120 -and -not $installing -and $now -ge $script:LaunchAfter) {
+                [void]$script:Pending.Remove($pend)
+                Write-Log "'$($pend.Name)': no stable Roblox window after 2 minutes. Check the browser, then select this account and click Launch."
+                continue
+            }
+            # the game page sometimes loads without starting Roblox; refreshing the same link fixes it
+            if (-not $installing -and $now -ge $script:LaunchAfter -and -not $newPlayers.Count -and $pend.Refreshes -lt $script:Cfg.RefreshTries -and $age -gt ([double]$script:Cfg.RefreshSec * ($pend.Refreshes + 1))) {
+                Invoke-PendingRefresh $pend
+                $script:LaunchAfter = $now.AddSeconds([math]::Max(10.0, [double]$script:Cfg.RefreshSec))
+            }
+            if (-not $installing -and $now -ge $script:LaunchAfter -and -not $newPlayers.Count -and -not $pend.Hinted -and $age -gt 30) {
                 $pend.Hinted = $true
                 $pa = Find-Account $pend.Name
                 Write-Log "'$($pend.Name)': no Roblox client after 30 s. Check that $($pa.Browser) window: if it says 'Download Roblox' or shows an 'Open Roblox?' prompt, click Play / Open once and tick 'Always allow', then Launch again."
@@ -844,14 +926,18 @@ function Update-Tick {
         }
     }
 
-    # launch queue: one account at a time. The next one starts once the previous launch got its client (or 45 s passed)
-    if ($script:Queue.Count) {
-        $busy = @($script:Pending | Where-Object { ($now - $_.Time).TotalSeconds -lt 45 }).Count
+    # Do not let a slow launch overlap the next account or claim its client.
+    if ($script:Queue.Count -and -not $script:Pending.Count -and -not $installing -and $now -ge $script:LaunchAfter) {
         $head = $script:Queue[0]
-        if (-not $busy -and $now -ge $head.NotBefore) {
+        if ($now -ge $head.NotBefore) {
             $script:Queue.RemoveAt(0)
             $acct = Find-Account $head.Name
-            if ($acct -and -not $script:Bindings.ContainsKey($acct.Name)) { Start-Account $acct }
+            if ($acct -and -not $script:Bindings.ContainsKey($acct.Name)) {
+                Start-Account $acct
+                if ($script:Pending.Count -and $script:Queue.Count -and -not $procs.Count) {
+                    $script:Pending[0].ColdStart = $true
+                }
+            }
         }
     }
 
@@ -894,7 +980,10 @@ function Update-Tick {
         if ($script:Bindings.ContainsKey($n)) { $status = "Running (PID $($script:Bindings[$n].Pid))"; $col = $script:C.Green }
         elseif ($script:Due.ContainsKey($n)) { $s = [int][math]::Max(0, ($script:Due[$n] - $now).TotalSeconds); $status = "Launching in ${s}s"; $col = $script:C.Amber }
         elseif (@($script:Queue | Where-Object { $_.Name -eq $n }).Count) { $status = 'Queued'; $col = $script:C.Amber }
-        elseif (@($script:Pending | Where-Object { $_.Name -eq $n }).Count) { $status = 'Waiting for client...'; $col = $script:C.Amber }
+        elseif (@($script:Pending | Where-Object { $_.Name -eq $n }).Count) {
+            $status = if ($installing) { 'Installer active' } elseif ($script:Pending[0].StableSince) { 'Checking first window...' } else { 'Waiting for client...' }
+            $col = $script:C.Amber
+        }
         else { $status = 'Stopped'; $col = $script:C.Muted }
         $it = New-Object System.Windows.Forms.ListViewItem($n)
         [void]$it.SubItems.Add("$($a.Browser) / $($a.Profile)")
@@ -902,18 +991,15 @@ function Update-Tick {
         [void]$it.SubItems.Add($(if ($a.Rejoin) { 'Yes' } else { 'No' }))
         [void]$it.SubItems.Add($(if ([int]$a.Delay -gt 0) { "$([int]$a.Delay)s" } else { '-' }))
         [void]$it.SubItems.Add($status)
+        [void]$it.SubItems.Add($script:RaidChoices[(Get-RaidIndex $a.Raid)])
         $it.Tag = @{ Color = $col; ColorCol = 5 }
         if ($selA -contains $n) { $it.Selected = $true }
         [void]$script:lvAccts.Items.Add($it)
     }
     $script:lvAccts.EndUpdate()
 
-    # Boss Rush: once per hour, just after :00 (checked last so the lists above are already fresh)
     Set-BossUi
-    if ($script:chkBoss.Checked -and -not $script:Boss.Running -and -not $script:Boss.Recording -and $now.Minute -eq 0 -and $now.Second -ge [int]$script:numBossOff.Value) {
-        $key = $now.ToString('yyyyMMddHH')
-        if ($key -ne $script:Boss.LastKey) { $script:Boss.LastKey = $key; Invoke-BossRush 'scheduled' }
-    }
+    Update-BossSchedule $procs
 }
 
 # ---------------------------------------------------------------- build the window
@@ -976,7 +1062,7 @@ function Build-Form {
 
     # accounts
     $pa = New-Object System.Windows.Forms.Panel; $pa.Dock = 'Fill'; $pa.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
-    $script:lvAccts = New-DarkList @(@('Account', 140), @('Browser / profile', 150), @('Game', 250), @('Auto-rejoin', 90), @('Delay', 60), @('Status', 190))
+    $script:lvAccts = New-DarkList @(@('Account', 140), @('Browser / profile', 150), @('Game', 135), @('Auto-rejoin', 90), @('Delay', 60), @('Status', 180), @('After Rush', 125))
     $tb2 = New-Toolbar
     $tb2.Controls.Add((New-Label 'Accounts' $false))
     $bAdd = New-Button 'Add'; $bEdit = New-Button 'Edit'; $bDup = New-Button 'Duplicate'; $bDel = New-Button 'Remove'
@@ -1003,15 +1089,11 @@ function Build-Form {
     # Boss Rush bar
     $tb4 = New-Toolbar; $tb4.Dock = 'Fill'; $tb4.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0); $tb4.BackColor = $script:C.Panel
     $script:chkBoss = New-Object System.Windows.Forms.CheckBox
-    $script:chkBoss.Text = 'Boss Rush every hour, start'; $script:chkBoss.AutoSize = $true; $script:chkBoss.ForeColor = $script:C.Fg
+    $script:chkBoss.Text = 'Auto Boss Rush (1h)'; $script:chkBoss.AutoSize = $true; $script:chkBoss.ForeColor = $script:C.Fg
     $script:chkBoss.Margin = New-Object System.Windows.Forms.Padding(0, 8, 4, 0); $script:chkBoss.Checked = [bool]$script:Cfg.BossRush
-    $script:numBossOff = New-Object System.Windows.Forms.NumericUpDown; $script:numBossOff.Minimum = 0; $script:numBossOff.Maximum = 300; $script:numBossOff.Width = 50
-    $script:numBossOff.Value = [math]::Min(300, [math]::Max(0, [int]$script:Cfg.BossOffset)); $script:numBossOff.BackColor = $script:C.Bg; $script:numBossOff.ForeColor = $script:C.Fg
-    $script:numBossOff.Margin = New-Object System.Windows.Forms.Padding(0, 9, 0, 0)
-    $lb1 = New-Label 's after :00' $false; $lb1.Margin = New-Object System.Windows.Forms.Padding(6, 12, 14, 0)
-    $script:btnBossRec = New-Button 'Record steps'; $bBossClear = New-Button 'Clear steps'; $script:btnBossRun = New-Button 'Run now'
+    $script:btnBossRec = New-Button 'Record steps'; $bBossClear = New-Button 'Clear steps'; $script:btnBossRun = New-Button 'Replay steps'
     $script:lblBoss = New-Label '' $true; $script:lblBoss.Margin = New-Object System.Windows.Forms.Padding(8, 13, 0, 0)
-    $tb4.Controls.AddRange(@($script:chkBoss, $script:numBossOff, $lb1, $script:btnBossRec, $bBossClear, $script:btnBossRun, $script:lblBoss))
+    $tb4.Controls.AddRange(@($script:chkBoss, $script:btnBossRec, $bBossClear, $script:btnBossRun, $script:lblBoss))
     $tl.Controls.Add($tb4, 0, 3)
 
     # log
@@ -1045,7 +1127,7 @@ function Build-Form {
         $r = Show-AccountDialog $a
         if ($r) {
             $old = $a.Name
-            foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay') { $a[$k] = $r[$k] }
+            foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'Raid') { $a[$k] = $r[$k] }
             if ($old -ne $r.Name) {
                 foreach ($tbl in $script:Bindings, $script:Due, $script:Tries) { if ($tbl.ContainsKey($old)) { $tbl[$r.Name] = $tbl[$old]; $tbl.Remove($old) } }
                 foreach ($p in $script:Pending) { if ($p.Name -eq $old) { $p.Name = $r.Name } }
@@ -1079,14 +1161,14 @@ function Build-Form {
         $it = $script:lvAccts.SelectedItems | Select-Object -First 1
         if (-not $it) { return }
         $a = Find-Account $it.Text
-        $copy = @{}; foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay') { $copy[$k] = $a[$k] }
+        $copy = @{}; foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'Raid') { $copy[$k] = $a[$k] }
         $base = "$($a.Name) copy"; $n = $base; $i = 2
         while (Find-Account $n) { $n = "$base $i"; $i++ }
         $copy.Name = $n
         $r = Show-AccountDialog $copy
         if ($r) { [void]$script:Accounts.Add($r); Save-Config; Write-Log "Added account '$($r.Name)' (copy of '$($a.Name)')." }
     })
-    $bTile.Add_Click({ Invoke-Tile })
+    $bTile.Add_Click({ try { [void](Invoke-Tile) } catch { Write-Log $_.Exception.Message } })
 
     # Boss Rush buttons
     $script:recTimer = New-Object System.Windows.Forms.Timer; $script:recTimer.Interval = 40
@@ -1113,8 +1195,15 @@ function Build-Form {
     $miExit.Add_Click({ $script:form.Close() })
     $form.Add_Resize({ if ($script:form.WindowState -eq 'Minimized' -and $script:chkTray.Checked) { $script:form.Hide() } })
 
-    foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto, $script:chkClose, $script:chkBoss) { $c.Add_CheckedChanged({ Save-Config; Set-BossUi }) }
-    foreach ($c in $script:numDelay, $script:numMax, $script:numBossOff) { $c.Add_ValueChanged({ Save-Config; Set-BossUi }) }
+    $script:chkBoss.Add_CheckedChanged({
+        $script:BossLayout = $null
+        if (!$script:chkBoss.Checked) { $script:Boss.Abort = $true }
+        if ($script:chkBoss.Checked -and $script:Boss.Recording) { Stop-BossRecord }
+        Save-Config
+        Set-BossUi
+    })
+    foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto, $script:chkClose ) { $c.Add_CheckedChanged({ Save-Config; Set-BossUi }) }
+    foreach ($c in $script:numDelay, $script:numMax) { $c.Add_ValueChanged({ Save-Config; Set-BossUi }) }
     $script:chkWin.Add_CheckedChanged({
         try { Set-Autostart $script:chkWin.Checked; Write-Log $(if ($script:chkWin.Checked) { 'Will start with Windows (minimized).' } else { 'Will no longer start with Windows.' }) }
         catch { Write-Log "Could not change the startup setting: $($_.Exception.Message)" }
@@ -1153,6 +1242,7 @@ function Build-Form {
 }
 
 # ---------------------------------------------------------------- main
+if ($TileOnly) { [void](Invoke-Tile); return }
 try {
     Import-Config
     $form = Build-Form
