@@ -6,6 +6,15 @@ function Get-RaidIndex($value) {
     if ([string]$value -match '^[1-3]$') { return [int]$value }
     return 0
 }
+function Test-BossRushEnabled($account) {
+    if ($null -eq $account) { return $true }
+    if ($account -is [hashtable]) {
+        if (!$account.ContainsKey('BossRush') -or $null -eq $account['BossRush']) { return $true }
+        return [bool]$account['BossRush']
+    }
+    if ($null -eq $account.PSObject.Properties['BossRush'] -or $null -eq $account.BossRush) { return $true }
+    return [bool]$account.BossRush
+}
 $script:BossLayout = $null
 $script:BossWorker = Join-Path $PSScriptRoot 'BossRush.ahk'
 $script:BossExe = Join-Path $env:ProgramFiles 'AutoHotkey\v2\AutoHotkey64.exe'
@@ -40,6 +49,8 @@ function Get-BossTarget($clients, $utc) {
     foreach ($client in ($clients | Sort-Object { Get-StartTime $_ })) {
         if ($client.MainWindowHandle -eq [IntPtr]::Zero -or $script:Logs[$client.Id].Reason) { continue }
         $name = ($script:Bindings.GetEnumerator() | Where-Object { $_.Value.Pid -eq $client.Id } | Select-Object -First 1).Key
+        $acct = if ($name) { Find-Account $name } else { $null }
+        if ($acct -and !(Test-BossRushEnabled $acct)) { continue }
         $clientKey = Get-BossClientKey $client
         if (!$name -and !$clientKey) { continue }
         $key = if ($name) { "account/$name" } else { $clientKey }
@@ -47,7 +58,7 @@ function Get-BossTarget($clients, $utc) {
         if ($script:BossNext[$key] -le $utc.Ticks -and (!$clientKey -or $script:BossNext[$clientKey] -le $utc.Ticks)) { return $target }
         # Give all due Rush checks priority. Only a bound account can start a raid.
         if ($raidTarget -or !$name -or !$clientKey -or $script:BossNext["raid/$key"] -le $utc.AddSeconds(45).Ticks) { continue }
-        $raid = Get-RaidIndex (Find-Account $name).Raid
+        $raid = Get-RaidIndex $acct.Raid
         if (!$raid -or $script:RaidChecks["$clientKey/$raid"] -gt $utc.Ticks) { continue }
         $target.Raid = $raid
         $raidTarget = $target

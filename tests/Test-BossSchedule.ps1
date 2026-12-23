@@ -142,3 +142,26 @@ Set-BossResult $target 10 $now.AddHours(1)
 if ((Get-BossTarget $clients $now.AddMinutes(61)).Label -ne 'Test2') { throw 'Raid beat due Rush' }
 if ((Get-BossTarget @($clients[0]) $now.AddMinutes(61)).Raid -ne 1) { throw 'Resting did not resume raid' }
 Write-Host 'Raid assignment, retry and Rush priority checks passed'
+
+# Per-account BossRush opt-out skips both Rush and Raid checks without affecting opted-in accounts.
+$script:BossNext = @{}
+$script:RaidChecks = @{}
+$script:TestAccounts['Test1'] = @{ Raid = 2; BossRush = $false }
+$script:TestAccounts['Test2'] = @{ Raid = 2; BossRush = $true }
+$script:TestAccounts['Test3'] = @{ Raid = 0; BossRush = $false }
+$script:TestAccounts['Test4'] = @{ Raid = 1 }  # legacy account without BossRush defaults to enabled
+$t1 = Get-BossTarget $clients $now
+if ($t1.Label -ne 'Test2') { throw "Expected Test2, got $($t1.Label)" }
+Set-BossResult $t1 0 $now
+$t2 = Get-BossTarget $clients $now
+if ($t2.Label -ne 'Test4') { throw "Expected legacy Test4, got $($t2.Label)" }
+Set-BossResult $t2 0 $now
+if (Get-BossTarget $clients $now) { throw 'Disabled account was scheduled for Boss Rush' }
+$t3 = Get-BossTarget $clients $now.AddSeconds(30)
+if ($t3.Label -ne 'Test2' -or $t3.Raid -ne 2) { throw "Expected Test2 raid, got $($t3.Label)/$($t3.Raid)" }
+Set-BossResult $t3 30 $now.AddSeconds(30)
+$t4 = Get-BossTarget $clients $now.AddSeconds(30)
+if ($t4.Label -ne 'Test4' -or $t4.Raid -ne 1) { throw "Expected Test4 raid, got $($t4.Label)/$($t4.Raid)" }
+Set-BossResult $t4 30 $now.AddSeconds(30)
+if (Get-BossTarget $clients $now.AddSeconds(30)) { throw 'Disabled account was scheduled for Raid' }
+Write-Host 'Per-account Boss Rush selection checks passed'

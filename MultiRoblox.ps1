@@ -20,10 +20,11 @@ $script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
                        RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
-                       BossRush = $false }
+                       BossRush = $false; AutoUpdate = $true }
 $script:BossSteps  = New-Object System.Collections.ArrayList   # hashtables: X, Y (0..1 of the client area), Wait (ms to wait after the click)
 $script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; LastClick = $null; WasDown = $false }
 . (Join-Path $PSScriptRoot 'BossSchedule.ps1')
+. (Join-Path $PSScriptRoot 'AutoUpdate.ps1')
 $script:InTick     = $false
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
@@ -236,7 +237,7 @@ function Import-Config {
     if (-not (Test-Path $script:ConfigPath)) { return }
     try {
         $j = Get-Content $script:ConfigPath -Raw | ConvertFrom-Json
-        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush') { if ($null -ne $j.$k) { $script:Cfg[$k] = $j.$k } }
+        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'AutoUpdate') { if ($null -ne $j.$k) { $script:Cfg[$k] = $j.$k } }
         # Old versions used BossRush for hourly replay of recorded clicks.
         if ($null -eq $j.BossNext) { $script:Cfg.BossRush = $false }
         Import-BossDeadlines $j.BossNext ([datetime]::UtcNow)
@@ -249,7 +250,9 @@ function Import-Config {
                 $real = Resolve-ProfileFolder ([string]$a.Browser) $prof   # fixes accounts saved with a display name like "roblox 3"
                 if ($real) { $prof = $real }
                 [void]$script:Accounts.Add(@{ Name = [string]$a.Name; Browser = [string]$a.Browser; Profile = $prof
-                                              Url = [string]$a.Url; Rejoin = [bool]$a.Rejoin; Delay = [int]$a.Delay; Raid = Get-RaidIndex $a.Raid })
+                                              Url = [string]$a.Url; Rejoin = [bool]$a.Rejoin; Delay = [int]$a.Delay
+                                              BossRush = $(if ($null -ne $a.BossRush) { [bool]$a.BossRush } else { $true })
+                                              Raid = Get-RaidIndex $a.Raid })
             }
         }
     } catch { }
@@ -260,7 +263,7 @@ function Save-Config {
     $o = @{ LowPriority = [bool]$script:chkPrio.Checked; Rejoin = [bool]$script:chkRejoin.Checked
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
-            BossRush = [bool]$script:chkBoss.Checked; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
+            BossRush = [bool]$script:chkBoss.Checked; AutoUpdate = [bool]$script:chkUpdate.Checked; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
             Accounts = @($script:Accounts) }
     $o | ConvertTo-Json -Depth 5 | Set-Content -Path $script:ConfigPath -Encoding UTF8
 }
@@ -1166,8 +1169,8 @@ function Show-AccountDialog($acct) {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = if ($script:Accounts -contains $acct) { 'Edit account' } else { 'Add account' }
     $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.KeyPreview = $true
-    $f.ClientSize = New-Object System.Drawing.Size(480, 674); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:Font
-    $path = New-RoundPath 0 0 480 674 12
+    $f.ClientSize = New-Object System.Drawing.Size(480, 708); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:Font
+    $path = New-RoundPath 0 0 480 708 12
     $f.Region = New-Object System.Drawing.Region($path); $path.Dispose()
     $f.Add_Paint({ param($s, $e)
         $path = New-RoundPath 0 0 ($s.Width - 1) ($s.Height - 1) 12
@@ -1200,6 +1203,7 @@ function Show-AccountDialog($acct) {
     $raid.SelectedIndex = Get-RaidIndex $acct.Raid
     $pickProfile = New-Picker $cmbProfile 234
     $chk = New-At (New-Toggle 'Auto-rejoin when the client closes or disconnects' $false) 25 576
+    $chkRush = New-At (New-Toggle 'Include in Auto Boss Rush (1h)' $true) 25 608
 
     $x = New-Object System.Windows.Forms.Button
     $x.FlatStyle = 'Flat'; $x.FlatAppearance.BorderSize = 0; $x.Cursor = 'Hand'; $x.AccessibleName = 'Close'; $x.DialogResult = 'Cancel'
@@ -1211,28 +1215,29 @@ function Show-AccountDialog($acct) {
     })
     # added in tab order
     $f.Controls.AddRange(@((New-InputBox $txtName 84), (New-Picker $cmbBrowser 159), $pickProfile, (New-InputBox $txtGame 329),
-        (New-InputBox $txtDelay 424), (New-Picker $raid 519), $chk))
+        (New-InputBox $txtDelay 424), (New-Picker $raid 519), $chk, $chkRush))
 
     $txtName.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'e.g. Alt 4') })
     $txtGame.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'Place ID or roblox.com link') })
 
     # handlers must NOT use GetNewClosure(): that gives them a private $script: scope and the result would be lost
     $script:dlgResult = $null
-    $script:dlg = @{ Form = $f; PickProfile = $pickProfile; Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @(); Game = $txtGame; Rejoin = $chk; Delay = $txtDelay; Raid = $raid; Editing = $acct }
+    $script:dlg = @{ Form = $f; PickProfile = $pickProfile; Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @(); Game = $txtGame; Rejoin = $chk; BossRush = $chkRush; Delay = $txtDelay; Raid = $raid; Editing = $acct }
     if ($acct) {
         $txtName.Text = $acct.Name; $cmbBrowser.SelectedItem = $acct.Browser; $txtGame.Text = $acct.Url; $chk.Checked = $acct.Rejoin
+        $chkRush.Checked = Test-BossRushEnabled $acct
         $txtDelay.Text = [string][math]::Min(3600, [math]::Max(0, [int]$acct.Delay))
         Update-ProfileList $acct.Profile
     } else {
-        $cmbBrowser.SelectedIndex = 0; $chk.Checked = $true
+        $cmbBrowser.SelectedIndex = 0; $chk.Checked = $true; $chkRush.Checked = $true
         Update-ProfileList $null
     }
     $cmbBrowser.Add_SelectedIndexChanged({ Update-ProfileList $null })
 
     $ok = New-IconButton 'save' 'Save account'; $ok.ForeColor = [System.Drawing.Color]::White
-    $ok.AutoSize = $false; $ok.Size = New-Object System.Drawing.Size(138, 36); $ok.Location = New-Object System.Drawing.Point(317, 620)
+    $ok.AutoSize = $false; $ok.Size = New-Object System.Drawing.Size(138, 36); $ok.Location = New-Object System.Drawing.Point(317, 654)
     $cancel = New-IconButton 'cancel' 'Cancel'; $cancel.Size = New-Object System.Drawing.Size(82, 36)
-    $cancel.Location = New-Object System.Drawing.Point(227, 620); $cancel.DialogResult = 'Cancel'
+    $cancel.Location = New-Object System.Drawing.Point(227, 654); $cancel.DialogResult = 'Cancel'
     $f.Controls.AddRange(@($cancel, $ok, $x)); $f.CancelButton = $cancel
 
     $ok.Add_Click({
@@ -1245,7 +1250,7 @@ function Show-AccountDialog($acct) {
         elseif (-not $profile) { $err = 'Pick a browser profile. (If the list is empty, open that browser once so it creates its profiles.)' }
         elseif (-not $url) { $err = 'Game must be a place ID or a https://www.roblox.com/... link.' }
         if ($err) { [System.Windows.Forms.MessageBox]::Show($err, 'Multi Roblox') | Out-Null; return }
-        $script:dlgResult = @{ Name = $name; Browser = [string]$d.Browser.SelectedItem; Profile = $profile; Url = $url; Rejoin = [bool]$d.Rejoin.Checked; Delay = [math]::Min(3600, [int]($d.Delay.Text -replace '\D', '')); Raid = $d.Raid.SelectedIndex }
+        $script:dlgResult = @{ Name = $name; Browser = [string]$d.Browser.SelectedItem; Profile = $profile; Url = $url; Rejoin = [bool]$d.Rejoin.Checked; BossRush = [bool]$d.BossRush.Checked; Delay = [math]::Min(3600, [int]($d.Delay.Text -replace '\D', '')); Raid = $d.Raid.SelectedIndex }
         $d.Form.DialogResult = 'OK'
     })
 
@@ -1284,7 +1289,14 @@ function Set-BossUi {
     if ($script:Boss.Running)   { $script:lblBoss.Text = 'Running Boss Rush / raid checks...'; $script:lblBoss.ForeColor = $script:C.Amber; return }
     $script:btnBossRun.Enabled = !$script:chkBoss.Checked
     $script:btnBossRec.Enabled = !$script:chkBoss.Checked
-    if ($script:chkBoss.Checked) { $script:lblBoss.Text = 'Auto on - tiles windows and checks each account.'; $script:lblBoss.ForeColor = $script:C.Green }
+    if ($script:chkBoss.Checked) {
+        $enabledCount = @($script:Accounts | Where-Object { Test-BossRushEnabled $_ }).Count
+        if ($script:Accounts.Count -gt 0 -and $enabledCount -eq 0) {
+            $script:lblBoss.Text = 'Auto on - no accounts selected for Boss Rush.'; $script:lblBoss.ForeColor = $script:C.Amber
+        } else {
+            $script:lblBoss.Text = 'Auto on - tiles windows and checks selected accounts.'; $script:lblBoss.ForeColor = $script:C.Green
+        }
+    }
     else { $script:lblBoss.Text = "Auto off. Manual recording: $n step(s)."; $script:lblBoss.ForeColor = $script:C.Muted }
 }
 
@@ -1553,6 +1565,7 @@ function Update-Tick {
     Set-BossUi
     Update-BossTimers
     Update-BossSchedule $procs
+    Update-AutoUpdate $PSScriptRoot
 }
 
 function Update-AccountList {
@@ -1572,7 +1585,7 @@ function Update-AccountList {
         else { $status = 'Stopped'; $col = $script:C.Muted }
         @{ Key = $n; Tag = $null; Color = $col; New = ($n -eq $saved)
            Cells = @($n, "$($a.Browser) / $($a.Profile)", (Format-Game $a.Url), $(if ($a.Rejoin) { 'Yes' } else { 'No' }),
-                     $(if ([int]$a.Delay -gt 0) { "$([int]$a.Delay)s" } else { '-' }), $script:RaidChoices[(Get-RaidIndex $a.Raid)], $status) }
+                     $(if ([int]$a.Delay -gt 0) { "$([int]$a.Delay)s" } else { '-' }), $(if (Test-BossRushEnabled $a) { $script:RaidChoices[(Get-RaidIndex $a.Raid)] } else { 'Off' }), $status) }
     })
 }
 
@@ -1587,7 +1600,8 @@ function Update-BossTimers {
     $utc = [datetime]::UtcNow
     $lines = @(foreach ($a in $script:Accounts) {
         $ticks = $script:BossNext["account/$($a.Name)"]
-        $when = if ($ticks -gt $utc.Ticks) { 'next in {0} min' -f [int][math]::Ceiling([timespan]::FromTicks($ticks - $utc.Ticks).TotalMinutes) }
+        $when = if (!(Test-BossRushEnabled $a)) { 'off' }
+                elseif ($ticks -gt $utc.Ticks) { 'next in {0} min' -f [int][math]::Ceiling([timespan]::FromTicks($ticks - $utc.Ticks).TotalMinutes) }
                 elseif ($script:chkBoss.Checked) { 'due' } else { '-' }
         "$($a.Name):  $when"
     })
@@ -1637,7 +1651,7 @@ function Build-Form {
 
     # accounts
     $pa = New-Card; $pa.Margin = $gap
-    $script:lvAccts = New-DarkList @(@('Account', 150), @('Browser / profile', 180), @('Game', 190), @('Auto-rejoin', 95), @('Delay', 65), @('After Rush', 140), @('Status', 220))
+    $script:lvAccts = New-DarkList @(@('Account', 150), @('Browser / profile', 180), @('Game', 190), @('Auto-rejoin', 95), @('Delay', 65), @('Boss Rush', 140), @('Status', 220))
     $bAdd = New-IconButton 'add' 'Add account'; $bEdit = New-IconButton 'edit' 'Edit account'; $bDup = New-IconButton 'duplicate' 'Duplicate account'
     $bDel = New-IconButton 'remove' 'Remove account'; $bDel.ForeColor = $script:C.Red
     $bStop = New-IconButton 'stop' 'Stop'; $bLaunch = New-IconButton 'launch' 'Launch'
@@ -1706,7 +1720,8 @@ function Build-Form {
     $script:chkPrio = New-Toggle 'Low priority' ([bool]$script:Cfg.LowPriority)
     $script:chkTray = New-Toggle 'Tray' ([bool]$script:Cfg.MinTray)
     $script:chkWin = New-Toggle 'Autostart' (Get-Autostart)
-    $opts.Controls.AddRange(@($script:chkPrio, $script:chkTray, $script:chkWin))
+    $script:chkUpdate = New-Toggle 'Auto-update' ([bool]$script:Cfg.AutoUpdate)
+    $opts.Controls.AddRange(@($script:chkPrio, $script:chkTray, $script:chkWin, $script:chkUpdate))
     $appCard.Controls.Add($opts); $appCard.Controls.Add($headS.Panel)
     $bottom.Controls.Add($appCard, 1, 0)
 
@@ -1726,7 +1741,7 @@ function Build-Form {
         @($script:chkRejoin, 'Auto-rejoin when a client closes or disconnects'), @($script:numDelay, 'Seconds to wait before rejoining'),
         @($script:numMax, 'Rejoin tries in a row'), @($script:chkClose, 'Close the browser window once the game opens'),
         @($script:chkAuto, 'Launch all accounts when the manager starts'), @($script:chkPrio, 'Run Roblox clients at lower priority'),
-        @($script:chkTray, 'Minimize to the tray'), @($script:chkWin, 'Start with Windows'), @($script:chkBoss, 'Auto Boss Rush every hour'))
+        @($script:chkTray, 'Minimize to the tray'), @($script:chkWin, 'Start with Windows'), @($script:chkUpdate, 'Auto-update when a new version is pushed to GitHub main'), @($script:chkBoss, 'Auto Boss Rush every hour'))
     foreach ($h in $hints) { $script:Tips.SetToolTip($h[0], $h[1]) }
 
     # ---- actions
@@ -1753,7 +1768,7 @@ function Build-Form {
         $r = Show-AccountDialog $a
         if ($r) {
             $old = $a.Name
-            foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'Raid') { $a[$k] = $r[$k] }
+            foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'Raid') { $a[$k] = $r[$k] }
             if ($old -ne $r.Name) {
                 foreach ($tbl in $script:Bindings, $script:Due, $script:Tries) { if ($tbl.ContainsKey($old)) { $tbl[$r.Name] = $tbl[$old]; $tbl.Remove($old) } }
                 foreach ($p in $script:Pending) { if ($p.Name -eq $old) { $p.Name = $r.Name } }
@@ -1788,7 +1803,7 @@ function Build-Form {
         $it = $script:lvAccts.SelectedItems | Select-Object -First 1
         if (-not $it) { return }
         $a = Find-Account $it.Text
-        $copy = @{}; foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'Raid') { $copy[$k] = $a[$k] }
+        $copy = @{}; foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'Raid') { $copy[$k] = $a[$k] }
         $base = "$($a.Name) copy"; $n = $base; $i = 2
         while (Find-Account $n) { $n = "$base $i"; $i++ }
         $copy.Name = $n
@@ -1828,7 +1843,7 @@ function Build-Form {
         Save-Config
         Set-BossUi
     })
-    foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto, $script:chkClose ) { $c.Add_CheckedChanged({ Save-Config; Set-BossUi }) }
+    foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto, $script:chkClose, $script:chkUpdate ) { $c.Add_CheckedChanged({ Save-Config; Set-BossUi }) }
     foreach ($c in $script:numDelay, $script:numMax) { $c.Add_ValueChanged({ Save-Config; Set-BossUi }) }
     $script:chkWin.Add_CheckedChanged({
         try { Set-Autostart $script:chkWin.Checked; Write-Log $(if ($script:chkWin.Checked) { 'Will start with Windows (minimized).' } else { 'Will no longer start with Windows.' }) }
@@ -1846,11 +1861,12 @@ function Build-Form {
     $script:timer = $timer
 
     $form.Add_FormClosing({ param($s, $e)
-        if (-not $Snapshot -and ($script:Bindings.Count -gt 0 -or $script:Due.Count -gt 0)) {
+        if (-not $Snapshot -and -not $script:UpdatingRestart -and ($script:Bindings.Count -gt 0 -or $script:Due.Count -gt 0)) {
             $ans = [System.Windows.Forms.MessageBox]::Show("Accounts are running. Closing the manager turns off the multi-instance lock and auto-rejoin (the Roblox clients themselves keep running).`n`nClose anyway?",
                 'Multi Roblox', 'YesNo', 'Question')
             if ($ans -ne 'Yes') { $e.Cancel = $true; return }
         }
+        Stop-UpdateJob
         $script:Boss.Abort = $true; $script:recTimer.Stop()
         $script:timer.Stop(); Save-Config; Disable-Lock
         $script:notify.Visible = $false; $script:notify.Dispose()
