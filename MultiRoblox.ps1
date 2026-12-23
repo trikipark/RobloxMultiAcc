@@ -526,13 +526,18 @@ function Invoke-Tile($procs) {
     $workW = $m[2] - $m[0]; $workH = $m[3] - $m[1]
     $cols = [int][math]::Ceiling([math]::Sqrt($n)); $rows = [int][math]::Ceiling($n / $cols)
     $cw = [int]($workW / $cols); $ch = [int]($workH / $rows)
+    # Give 5+ tiled windows the same usable size as the 4-window layout so game menus never clip or squish.
+    if ($n -gt 4) {
+        $cw = [math]::Min($workW, [math]::Max($cw, 944))
+        $ch = [math]::Min($workH, [math]::Max($ch, 620))
+    }
     # Place the first window to measure Roblox's minimum enforced size, then keep all tiles inside the work area.
     [Tiler]::Place($wins[0].MainWindowHandle, $m[0], $m[1], $cw, $ch, $true)
     $sz = [Tiler]::GetSize($wins[0].MainWindowHandle)
     $aw = [math]::Max($cw, [int]$sz[0]); $ah = [math]::Max($ch, [int]$sz[1])
     $stepX = if ($cols -gt 1) { [int][math]::Floor([math]::Max(0, $workW - $aw) / ($cols - 1)) } else { 0 }
     $stepY = if ($rows -gt 1) { [int][math]::Floor([math]::Max(0, $workH - $ah) / ($rows - 1)) } else { 0 }
-    $overlap = ($aw -gt $cw) -or ($ah -gt $ch)
+    $overlap = ($aw -gt [int]($workW / $cols)) -or ($ah -gt [int]($workH / $rows))
     for ($i = 1; $i -lt $n; $i++) {
         $x = [math]::Max($m[0], [math]::Min($m[0] + ($i % $cols) * $stepX, $m[2] - $aw))
         $y = [math]::Max($m[1], [math]::Min($m[1] + [int][math]::Floor($i / $cols) * $stepY, $m[3] - $ah))

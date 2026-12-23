@@ -8,9 +8,9 @@
 
 ; Simulate a 944 x 599 client without capturing the screen or sending input.
 class Fixture extends Frame {
-    __New() {
+    __New(w := 944, h := 599) {
         this.x := this.y := 0
-        this.w := 944, this.h := 599
+        this.w := w, this.h := h
         this.pixels := Buffer(this.w*this.h*4,0)
         this.data := this.pixels.Ptr
     }
@@ -103,6 +103,12 @@ try {
     AssertRun(RunRaid(0,2)=32,"raid:858,223 raid:858,223 ")
     queue := [Panel(1,3).Pixel(379,486,0)]
     AssertRun(RunRaid(0,1)=33,"")
+    ; Short 800x477 window: PLAY SOLO (~88% height) and AUTO RAID: ON (~94% height) sit near the bottom.
+    shortPanel := Fixture(800,477).Draw("raidTitle",330,35).Draw("solo",88,419).Draw("autoOn",347,448)
+    shortPanel.Pixel(61,79,0xd63b5c).Pixel(302,468,0x4cb95c).Pixel(781,125,0x60587a).Draw("abyss",431,103)
+    shortHud := Fixture(800,477).Draw("raidHud",340,18,0xf5d570).Draw("leave",300,96)
+    queue := [shortPanel,shortHud]
+    AssertRun(RunRaid(0,1)=30,"solo:148,424 ")
     queue := [confirm,wave]
     AssertRun(LeaveRaid(0,hud),"leave:426,120 leave:426,120 ")
     FileAppend("Raid navigation and guard checks passed", "*")
