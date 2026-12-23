@@ -17,7 +17,7 @@ RaidPanel(f) {
     t := RaidTitle(f)
     if !t
         return false
-    solo := f.Find(["solo"],.115,.66,.35,.82)
+    solo := f.Find(["solo"],.06,.64,.37,.94)
     if !solo || Abs(solo.x-t.x+254*t.w/145)>15 || Abs(solo.y-t.y-383*t.w/145)>15
         return false
     selected := 0
@@ -34,7 +34,7 @@ RaidPanel(f) {
     r := (color>>16)&255, g := (color>>8)&255, b := color&255
     purple := b>165 && b>r+35 && r>g+35 && g<145
     right := RaidColor(f,arrow) || purple
-    autoOn := f.Find(["autoOn"],.41,.78,.61,.88)
+    autoOn := f.Find(["autoOn"],.35,.75,.65,.98)
     return {title:t,solo:solo,selected:selected,abyss:abyss && !right,right:right,
         autoOn:autoOn && RaidColor(f,RaidPoint(t,-100,426),false)}
 }

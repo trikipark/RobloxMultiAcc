@@ -181,7 +181,7 @@ try {
         else
             f := Frame(0,offset,NumGet(bm,4,"int"),NumGet(bm,8,"int")-offset,pic)
         DllCall("DeleteObject","ptr",pic)
-        for p in [RaidState(f),RaidHud(f),LeaveButton(f),f.Find(["autoOn"],.41,.78,.61,.88), f.Side(), f.Swords(), f.Menu(), f.Boss(), f.Action(), f.Find(["close"],.81,.03,.995,.22)]
+        for p in [RaidState(f),RaidHud(f),LeaveButton(f),f.Find(["autoOn"],.35,.75,.65,.98), f.Side(), f.Swords(), f.Menu(), f.Boss(), f.Action(), f.Find(["close"],.81,.03,.995,.22)]
             if p
                 FileAppend(p.key " " p.x "," p.y " ", "*")
         ExitApp 0
