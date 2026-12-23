@@ -1,6 +1,6 @@
-RaidHud(f) => f.Find(["raidHud"],.436,.021,.616,.073) || f.Find(["raidHud"],.385,.021,.590,.073)
+RaidHud(f) => f.FindSpan(["raidHud"],.28,.028,.72,.075,.030)
 WaveHud(f) => f.WaveWord()
-LeaveButton(f) => f.Find(["leave"],.390,.158,.525,.24) || f.Find(["leave"],.360,.158,.500,.24)
+LeaveButton(f) => f.FindSpan(["leave"],.28,.158,.68,.24,.018)
 RaidView(f) => f.Find(["view"],.315,.53,.495,.67)
 RaidTitle(f) => f.Find(["raidTitle"],.34,.045,.66,.19)
 

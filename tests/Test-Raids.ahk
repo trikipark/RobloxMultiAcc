@@ -78,15 +78,22 @@ try {
     hud := Fixture().Draw("raidHud",424,21,0xffcc00).Draw("leave",378,115)
     shiftedHud := Fixture().Draw("raidHud",400,23,0xf5d570).Draw("leave",358,119).Draw("autoOn",479,119)
     micHud := Fixture().Draw("raidHud",432,21,0xf5d570).Draw("leave",386,115).Draw("autoOn",508,115)
+    farLeftHud := Fixture().Draw("raidHud",345,24,0xf5d570).Draw("leave",310,120).Draw("autoOn",428,120)
     loop 24 {
         shiftedHud.Pixel(348,16+A_Index,0xffcc00).Pixel(588,16+A_Index,0xffcc00)
         micHud.Pixel(380,16+A_Index,0xffcc00).Pixel(605,16+A_Index,0xffcc00)
+        farLeftHud.Pixel(295,16+A_Index,0xffcc00).Pixel(525,16+A_Index,0xffcc00)
+    }
+    loop 230 {
+        farLeftHud.Pixel(295+A_Index,12,0xffcc00)
     }
     if WaveHud(hud) || WaveHud(playMenu)
         throw Error("Non-wave screen accepted")
     queue := [shiftedHud]
     AssertRun(RunRaid(0,2)=30,"")
     queue := [micHud]
+    AssertRun(RunRaid(0,2)=30,"")
+    queue := [farLeftHud]
     AssertRun(RunRaid(0,2)=30,"")
     confirm := Fixture().Draw("raidHud",424,21,0xffcc00).Pixel(375,113,0xc93b43)
     for boss in [1,2,3] {
