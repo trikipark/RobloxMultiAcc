@@ -18,10 +18,12 @@ class Fixture extends Frame {
         NumPut("uint",c,this.pixels,4*(y*this.w+x))
         return this
     }
-    Draw(key,x,y,c := 0xffffff) {
+    Draw(key,x,y,c := 0xffffff,width := 0) {
         for i,row in Labels[key] {
-            loop parse row
-                if A_LoopField = "1"
+            if !width
+                width := StrLen(row)
+            loop width
+                if SubStr(row,1+Floor((A_Index-.5)*StrLen(row)/width),1) = "1"
                     this.Pixel(x+A_Index-1,y+i-1,c)
         }
         return this
@@ -51,9 +53,31 @@ AssertRun(ok,expected) {
 
 try {
     clicks := ""
+    ; A loss can reset any counter to 1. Simulate centered counters with
+    ; taller digits and both gold edges of the HUD in the search area.
+    for waveCount in [1,9,10,51,99,100,110,999,1000,9999,10000,99999,100000,1] {
+        x := 430-8*StrLen(waveCount)
+        wide := Fixture().Draw("wave",x,23,0xffcc00,59)
+        loop 24 {
+            wide.Pixel(340,16+A_Index,0xffcc00)
+            wide.Pixel(578,16+A_Index,0xffcc00)
+        }
+        loop StrLen(waveCount) {
+            digitX := x+78+(A_Index-1)*16
+            loop 17
+                wide.Pixel(digitX,20+A_Index,0xffcc00)
+        }
+        found := WaveHud(wide)
+        if !found || found.x != x+29
+            throw Error("Wave heading missed at counter " waveCount)
+    }
+    queue := [Fixture()]
+    AssertRun(RunRaid(0,1)=31,"")
     wave := Fixture().Draw("wave",454,21,0xffcc00).Draw("side",26,104)
     playMenu := Fixture().Draw("start",535,355).Draw("view",342,355)
     hud := Fixture().Draw("raidHud",424,21,0xffcc00).Draw("leave",378,115)
+    if WaveHud(hud) || WaveHud(playMenu)
+        throw Error("Non-wave screen accepted")
     confirm := Fixture().Draw("raidHud",424,21,0xffcc00).Pixel(375,113,0xc93b43)
     for boss in [1,2,3] {
         queue := [wave,playMenu]

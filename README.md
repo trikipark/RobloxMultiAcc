@@ -40,16 +40,18 @@ To tile existing games on the primary screen without restarting the manager, dou
 
 ## Boss Rush
 
+**Required before enabling Auto Boss Rush:** Start every account in **Infinite** mode, including accounts set to raid after Boss Rush. Close the menus and check that the gold **WAVE** heading and **Play** button are visible in each window. Any wave works, including Wave 1 after a loss.
+
 Automatic checks require [AutoHotkey v2](https://www.autohotkey.com/) (64-bit) in its default location. Keep all the top-level scripts together. The manager itself runs without AutoHotkey.
 
 **Upgrading from recorded hourly clicks?** The automatic mode now recognizes specific game menus and uses a separate timer for each account. It starts disabled when importing a legacy configuration. Existing recorded steps remain available for manual replay. The old hourly offset no longer applies.
 
-1. Start your accounts and leave them in Infinite. Select a monitor in the tiling dropdown if needed.
+1. If a game opens in another mode, choose **Play > Infinite > Play Infinite**. Select a monitor in the manager's tiling dropdown if needed.
 2. Check **Auto Boss Rush (1h)**. The manager automatically tiles on the selected screen after four seconds with the same windows. It retiles when clients join, leave, reconnect or the selected screen changes. Boss Rush waits for the launch queue and initial resize to settle. The manager brings one client at a time to the foreground and uses your mouse. Leave the mouse alone while it clicks.
 3. The worker looks for **Play**, **Start a Rush**, then the **Boss Rush** heading and orange **Start Rush** button. For an inactive window, the manager brings it forward and clicks the title bar if Windows confirms it is a draggable caption. The cursor glides onto the crossed swords, moves a few pixels within the icon, pauses, and clicks. Keep the mouse free during this sequence. Play and Start a Rush each get one retry if the same label remains visible. The final Start Rush gets one click per check. A gray **Resting** result skips that client and tries to close the menu.
 4. Uncheck the box to stop automation. This keeps the deadlines. The manager must stay open for checks to run.
 
-The log shows each next check in local time. A Start Rush click followed by the menu disappearing schedules another check in 60 minutes. Resting or an unconfirmed start retries after 5 minutes. An unknown screen or focus loss stops that attempt and retries in 2 minutes. The game handles the return to Infinite. The manager uses the Wave heading to recognize the return to battle.
+The log shows each next check in local time. A Start Rush click followed by the menu disappearing schedules another check in 60 minutes. Resting or an unconfirmed start retries after 5 minutes. An unknown screen or focus loss stops that attempt and retries in 2 minutes. The game returns to Infinite automatically. The macro recognizes the gold **WAVE** label independently of the number beside it.
 
 ### Optional raids after Boss Rush
 

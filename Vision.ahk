@@ -29,7 +29,7 @@ class Frame {
     Find(keys, left, top, right, bottom) {
         x := Floor(this.w*left), y := Floor(this.h*top)
         width := Floor(this.w*right)-x, height := Floor(this.h*bottom)-y
-        red := keys[1] = "close", gold := keys[1] = "wave" || keys[1] = "raidHud", rows := []
+        red := keys[1] = "close", gold := keys[1] = "raidHud", rows := []
         loop height+1 {
             line := ""
             if A_Index <= height {
@@ -45,14 +45,6 @@ class Frame {
                 rows.Push(line)
             else if rows.Length {
                 if rows.Length >= 4 && rows.Length <= 60 {
-                    if keys[1] = "wave" {
-                        ; Ignore the changing wave number after the four letters.
-                        first := width
-                        for line in rows
-                            first := Min(first, InStr(line,"1"))
-                        for i, line in rows
-                            rows[i] := SubStr(line,1,first-1+Round(rows.Length*55/13))
-                    }
                     result := MatchLine(rows, keys, x, y-rows.Length)
                     if result
                         return result
@@ -60,6 +52,45 @@ class Frame {
                 rows := []
             }
             y++
+        }
+        return false
+    }
+    ; Group gold columns into words before measuring height. The counter can
+    ; shift the centered heading or have taller digits when a run resets.
+    WaveWord() {
+        left := Floor(this.w*.34), right := Floor(this.w*.66)
+        top := Floor(this.h*.029), bottom := Floor(this.h*.069)
+        gap := Max(4,Round(this.h*.012))
+        rows := [], last := -1, origin := left
+        loop right-left+gap {
+            x := left+A_Index-1, ink := false
+            loop bottom-top {
+                y := top+A_Index-1
+                hit := false
+                if x < right {
+                    c := NumGet(this.data,4*(y*this.w+x),"uint")
+                    hit := ((c>>16)&255)>210 && ((c>>8)&255)>155 && (c&255)<100
+                }
+                if rows.Length < A_Index
+                    rows.Push("")
+                rows[A_Index] .= hit ? "1" : "0"
+                if hit
+                    ink := true
+            }
+            if ink
+                last := x
+            if last < 0 || x-last < gap
+                continue
+            firstY := top
+            while rows.Length && !InStr(rows[1],"1") {
+                rows.RemoveAt(1)
+                firstY++
+            }
+            while rows.Length && !InStr(rows[rows.Length],"1")
+                rows.Pop()
+            if rows.Length >= 4 && (word := MatchLine(rows,["wave"],origin,firstY))
+                return word
+            rows := [], last := -1, origin := x+1
         }
         return false
     }
