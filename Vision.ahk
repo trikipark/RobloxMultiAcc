@@ -37,7 +37,7 @@ class Frame {
                 loop width {
                     c := NumGet(ptr, "uint"), ptr += 4
                     r := (c>>16)&255, g := (c>>8)&255, b := c&255
-                    hit := gold ? (r>210 && g>155 && b<100) : red ? (r>235 && g<105 && b<125) : (r>180 && g>180 && b>180)
+                    hit := gold ? (r>210 && g>155 && b<135) : red ? (r>235 && g<105 && b<125) : (r>180 && g>180 && b>180)
                     line .= hit ? "1" : "0"
                 }
             }
