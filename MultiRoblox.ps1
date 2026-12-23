@@ -130,6 +130,7 @@ public static class Tiler {
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
@@ -197,6 +198,14 @@ public static class Tiler {
             };
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero);
             return list.ToArray();
+        } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
+    }
+    public static int[] GetSize(IntPtr hwnd) {
+        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        try {
+            RECT r = new RECT();
+            if (!GetWindowRect(hwnd, out r)) return new int[] { 0, 0 };
+            return new int[] { r.R - r.L, r.B - r.T };
         } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
     }
     public static void Place(IntPtr hwnd, int x, int y, int w, int h, bool bringForward) {
@@ -514,10 +523,20 @@ function Invoke-Tile($procs) {
         Write-Log "Tiled 4 windows on screen $($idx + 1). Lower row starts $offset px from the top."
         return $true
     }
+    $workW = $m[2] - $m[0]; $workH = $m[3] - $m[1]
     $cols = [int][math]::Ceiling([math]::Sqrt($n)); $rows = [int][math]::Ceiling($n / $cols)
-    $cw = [int](($m[2] - $m[0]) / $cols); $ch = [int](($m[3] - $m[1]) / $rows)
-    for ($i = 0; $i -lt $n; $i++) {
-        [Tiler]::Place($wins[$i].MainWindowHandle, $m[0] + ($i % $cols) * $cw, $m[1] + [int][math]::Floor($i / $cols) * $ch, $cw, $ch, $false)
+    $cw = [int]($workW / $cols); $ch = [int]($workH / $rows)
+    # Place the first window to measure Roblox's minimum enforced size, then keep all tiles inside the work area.
+    [Tiler]::Place($wins[0].MainWindowHandle, $m[0], $m[1], $cw, $ch, $true)
+    $sz = [Tiler]::GetSize($wins[0].MainWindowHandle)
+    $aw = [math]::Max($cw, [int]$sz[0]); $ah = [math]::Max($ch, [int]$sz[1])
+    $stepX = if ($cols -gt 1) { [int][math]::Floor([math]::Max(0, $workW - $aw) / ($cols - 1)) } else { 0 }
+    $stepY = if ($rows -gt 1) { [int][math]::Floor([math]::Max(0, $workH - $ah) / ($rows - 1)) } else { 0 }
+    $overlap = ($aw -gt $cw) -or ($ah -gt $ch)
+    for ($i = 1; $i -lt $n; $i++) {
+        $x = [math]::Max($m[0], [math]::Min($m[0] + ($i % $cols) * $stepX, $m[2] - $aw))
+        $y = [math]::Max($m[1], [math]::Min($m[1] + [int][math]::Floor($i / $cols) * $stepY, $m[3] - $ah))
+        [Tiler]::Place($wins[$i].MainWindowHandle, $x, $y, $cw, $ch, $overlap)
     }
     Write-Log "Tiled $n window(s) in a ${cols}x${rows} grid on screen $($idx + 1)."
     return $true
