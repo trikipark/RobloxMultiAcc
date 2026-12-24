@@ -26,8 +26,8 @@ if ((Get-BossTarget $clients ($now.AddMinutes(5))).Key -ne $b.Key) { throw 'Rest
 $clients[1].Id = 12
 $script:Bindings.First.Pid = 12
 $script:Logs[2] = @{Reason='Disconnected'}
-if (Get-BossTarget $clients ($now.AddMinutes(59))) { throw 'Rejoin lost cooldown' }
-if ((Get-BossTarget $clients ($now.AddMinutes(60))).Key -ne $a.Key) { throw 'Missed hourly check' }
+if (Get-BossTarget $clients ($now.AddMinutes(64))) { throw 'Rejoin lost cooldown' }
+if ((Get-BossTarget $clients ($now.AddMinutes(65))).Key -ne $a.Key) { throw 'Missed hourly+5m check' }
 Write-Host 'Scheduler checks passed'
 
 # Use a fake tiler so tests never move the user's windows.
@@ -79,12 +79,12 @@ $clients = @(1..4 | ForEach-Object {
     [pscustomobject]@{Id=$_; MainWindowHandle=[IntPtr]$_; StartTime=$now.AddSeconds($_ - 10)}
 })
 $script:Logs = @{}
-foreach ($hour in 0..2) {
+foreach ($cycle in 0..2) {
     foreach ($id in 1..4) {
-        $due = $now.AddHours($hour).AddSeconds(10 * $id)
-        if ($hour -and (Get-BossTarget $clients ($due.AddTicks(-1)))) { throw 'Client ran early' }
+        $due = $now.AddMinutes(65 * $cycle).AddSeconds(10 * $id)
+        if ($cycle -and (Get-BossTarget $clients ($due.AddTicks(-1)))) { throw 'Client ran early' }
         $target = Get-BossTarget $clients $due
-        if ($target.Key -ne "account/Test$id") { throw "Unexpected target at hour $hour, client $id" }
+        if ($target.Key -ne "account/Test$id") { throw "Unexpected target at cycle $cycle, client $id" }
         Set-BossResult $target 0 $due
     }
     $saved = $script:BossNext | ConvertTo-Json | ConvertFrom-Json
@@ -92,7 +92,7 @@ foreach ($hour in 0..2) {
     Import-BossDeadlines $saved $due
     $bindingsBeforeRestart = $script:Bindings
     $script:Bindings = @{}
-    if (Get-BossTarget $clients ($due.AddMinutes(59))) { throw 'Restart lost client cooldown' }
+    if (Get-BossTarget $clients ($due.AddMinutes(64))) { throw 'Restart lost client cooldown' }
     $replacement = [pscustomobject]@{Id=1; MainWindowHandle=[IntPtr]9; StartTime=$due}
     if (!(Get-BossTarget @($replacement) $due)) { throw 'Reused PID inherited old deadline' }
     $script:Bindings = $bindingsBeforeRestart
@@ -102,8 +102,8 @@ Sync-BossBinding 'Test1' $replacement $due
 $script:BossNext = @{}
 $script:Bindings = @{}
 Import-BossDeadlines $saved $due
-if (Get-BossTarget @($replacement) ($due.AddMinutes(59))) { throw 'Restart after rejoin lost cooldown' }
-if (!(Get-BossTarget @($replacement) ($due.AddMinutes(60)))) { throw 'Rejoined client stayed on cooldown' }
+if (Get-BossTarget @($replacement) ($due.AddMinutes(64))) { throw 'Restart after rejoin lost cooldown' }
+if (!(Get-BossTarget @($replacement) ($due.AddMinutes(65)))) { throw 'Rejoined client stayed on cooldown' }
 $script:BossNext = @{}
 Import-BossDeadlines ('{"account/Bad":"invalid","account/Old":1,"account/Good":12345}' | ConvertFrom-Json) ([datetime]::new(100))
 if ($script:BossNext.Count -ne 1 -or $script:BossNext['account/Good'] -ne 12345) { throw 'Deadline import failed' }
@@ -135,12 +135,12 @@ foreach ($i in 1..2) {
     if ($target.Raid -ne $i) { throw 'Expected failed raid retry' }
     Set-BossResult $target 30 $at
 }
-if (Get-BossTarget $clients $now.AddMinutes(59)) { throw 'Raid changed Rush deadline' }
-$target = Get-BossTarget $clients $now.AddHours(1)
+if (Get-BossTarget $clients $now.AddMinutes(64)) { throw 'Raid changed Rush deadline' }
+$target = Get-BossTarget $clients $now.AddMinutes(65)
 if ($target.Raid -or $target.Label -ne 'Test1') { throw 'Missed next Rush' }
-Set-BossResult $target 10 $now.AddHours(1)
-if ((Get-BossTarget $clients $now.AddMinutes(61)).Label -ne 'Test2') { throw 'Raid beat due Rush' }
-if ((Get-BossTarget @($clients[0]) $now.AddMinutes(61)).Raid -ne 1) { throw 'Resting did not resume raid' }
+Set-BossResult $target 10 $now.AddMinutes(65)
+if ((Get-BossTarget $clients $now.AddMinutes(66)).Label -ne 'Test2') { throw 'Raid beat due Rush' }
+if ((Get-BossTarget @($clients[0]) $now.AddMinutes(66)).Raid -ne 1) { throw 'Resting did not resume raid' }
 Write-Host 'Raid assignment, retry and Rush priority checks passed'
 
 # Per-account BossRush opt-out skips both Rush and Raid checks without affecting opted-in accounts.
@@ -165,3 +165,87 @@ if ($t4.Label -ne 'Test4' -or $t4.Raid -ne 1) { throw "Expected Test4 raid, got 
 Set-BossResult $t4 30 $now.AddSeconds(30)
 if (Get-BossTarget $clients $now.AddSeconds(30)) { throw 'Disabled account was scheduled for Raid' }
 Write-Host 'Per-account Boss Rush selection checks passed'
+
+# New-account 15m anti-AFK scheduling checks
+$script:LastActivity = @{}
+$script:AfkRetryAt = @{}
+$script:TestAccounts['Test1'] = @{ Raid = 0; BossRush = $false; NewAccount = $true }
+$script:TestAccounts['Test2'] = @{ Raid = 2; BossRush = $true;  NewAccount = $false }
+$script:TestAccounts['Test3'] = @{ Raid = 0; BossRush = $false; NewAccount = $true }
+$script:TestAccounts['Test4'] = @{ Raid = 1; BossRush = $true }  # legacy defaults to $false
+if (Get-AfkTarget $clients $now) { throw 'Should initialize activity before triggering AFK' }
+if (Get-AfkTarget $clients $now.AddMinutes(14)) { throw 'Triggered anti-AFK before 15 minutes' }
+$afk1 = Get-AfkTarget $clients $now.AddMinutes(15)
+if (!$afk1 -or $afk1.Label -ne 'Test1') { throw "Expected Test1 anti-AFK, got $($afk1.Label)" }
+$script:LastActivity['Test1'] = $now.AddMinutes(15).Ticks
+$afk2 = Get-AfkTarget $clients $now.AddMinutes(15)
+if (!$afk2 -or $afk2.Label -ne 'Test3') { throw "Expected Test3 anti-AFK, got $($afk2.Label)" }
+$script:LastActivity['Test3'] = $now.AddMinutes(15).Ticks
+if (Get-AfkTarget $clients $now.AddMinutes(15)) { throw 'Non-new account triggered anti-AFK' }
+# A check that clicked nothing is not activity, or a stuck client would never get its anti-AFK click.
+$idle = $now.AddMinutes(-20).Ticks
+foreach ($code in 11, 13, 14, 15, 16, 17) {
+    $script:LastActivity['Test1'] = $idle
+    Set-BossResult @{ Key = 'account/Test1'; Label = 'Test1' } $code $now
+    if ($script:LastActivity['Test1'] -ne $idle) { throw "Code $code counted as activity" }
+}
+Set-BossResult @{ Key = 'account/Test1'; Label = 'Test1' } 0 $now
+if ($script:LastActivity['Test1'] -ne $now.Ticks) { throw 'A click did not count as activity' }
+Write-Host 'New account 15m anti-AFK checks passed'
+
+# Auto Feed: the next check is when the food now running ends, saved per account.
+$script:BossNext = @{}
+$script:RaidChecks = @{}
+$script:Bindings = @{ Test1 = @{Pid=1}; Test2 = @{Pid=2} }
+$script:TestAccounts['Test1'] = @{ Food = 3; FoodType = 9; BossRush = $false; Raid = 1 }
+$script:TestAccounts['Test2'] = @{ Food = 0; BossRush = $true; Raid = 0 }
+$pair = @($clients[0], $clients[1])
+if ((Get-BossTarget $pair $now).Feed) { throw 'Fed while Auto Feed was off' }
+if ((Get-BossTarget $pair $now $true $true).Label -ne 'Test2') { throw 'Due Rush must beat a feed' }
+$f = Get-BossTarget $pair $now $false $true
+if ($f.Label -ne 'Test1' -or $f.Feed -ne 3 -or $f.Food -ne 9 -or $f.Raid) { throw 'Expected three Dragon Buns with Boss Rush off' }
+Set-BossResult $f 4180 $now
+if (Get-BossTarget $pair $now.AddMinutes(179) $false $true) { throw 'Fed before the food ran out' }
+if ((Get-BossTarget $pair $now.AddHours(3) $false $true).Feed -ne 3) { throw 'Missed the refill' }
+if ($script:BossNext.ContainsKey('account/Test1')) { throw 'Feed changed the Rush deadline' }
+$saved = $script:BossNext | ConvertTo-Json | ConvertFrom-Json
+$script:BossNext = @{}
+Import-BossDeadlines $saved $now
+if (Get-BossTarget $pair $now.AddMinutes(179) $false $true) { throw 'Restart lost the feed deadline' }
+
+# Each worker code waits the right number of minutes.
+foreach ($case in @(@(2060, 60), @(6300, 300), @(6800, 300), @(2549, 49), @(4229, 229), @(40, 30), @(46, 5), @(47, 5), @(48, 5), @(49, 30), @(13, 2), @(15, 5), @(1001, 1), @(1288, 288), @(1300, 300), @(41, 5))) {
+    $script:BossNext = @{}
+    Set-BossResult $f $case[0] $now
+    $wait = ($script:BossNext['food/account/Test1'] - $now.Ticks) / [timespan]::TicksPerMinute
+    if ($wait -ne $case[1]) { throw "Code $($case[0]): waited $wait min, expected $($case[1])" }
+}
+
+# The log says what happened.
+function Write-Log($msg) { $script:LastLog = $msg }
+foreach ($case in @(@(4180, 'ate 3 Dragon Bun (3:00 left).'), @(4680, 'ate 3 Dragon Bun, replacing another food (3:00 left).'), @(1229, 'Dragon Bun is already full (3:49 left).'), @(2060, 'ate 1 Dragon Bun (1:00 left), not enough for 3 hours.'))) {
+    Set-BossResult $f $case[0] $now
+    if (!$script:LastLog.Contains(": $($case[1]) Next check")) { throw "Code $($case[0]) logged: $script:LastLog" }
+}
+function Write-Log($msg) { Write-Host $msg }
+# Turning Feed on looks at every account again and leaves the other timers alone.
+$script:BossNext['account/Test2'] = 5
+Reset-FeedTimers
+if ($script:BossNext.ContainsKey('food/account/Test1') -or $script:BossNext['account/Test2'] -ne 5) { throw 'Wrong timers reset' }
+
+# A due feed goes before raid entry. Windows without an account are never fed.
+$script:BossNext = @{}
+$script:RaidChecks = @{}
+$script:TestAccounts['Test1'] = @{ Food = 1; Raid = 1 }
+$script:BossNext['account/Test1'] = $now.AddMinutes(30).Ticks
+$script:BossNext['account/Test2'] = $now.AddMinutes(30).Ticks
+$script:BossNext['raid/account/Test1'] = $now.AddMinutes(30).Ticks
+$r = Get-BossTarget $pair $now $true $true
+if ($r.Feed -ne 1 -or $r.Food -ne 1) { throw 'Feed must beat raid entry' }
+$script:BossNext['food/account/Test1'] = $now.AddHours(1).Ticks
+$r = Get-BossTarget $pair $now $true $true
+if ($r.Raid -ne 1 -or $r.Feed) { throw 'Raid should run once fed' }
+if (Get-BossTarget @($clients[2]) $now $false $true) { throw 'Fed a window without an account' }
+foreach ($bad in 0, 6, -1, 'x', $null) { if (Get-FoodHours $bad) { throw "Accepted $bad hours" } }
+foreach ($bad in 0, 11, -1, 'x', $null) { if ((Get-FoodType $bad) -ne 1) { throw "Accepted food $bad" } }
+Write-Host 'Auto Feed scheduling checks passed'

@@ -1,8 +1,76 @@
-RaidHud(f) => f.FindSpan(["raidHud"],.28,.028,.72,.075,.030)
+RaidHud(f) => f.FindSpan(["raidHud"],.22,.010,.78,.110,.022)
 WaveHud(f) => f.WaveWord()
-LeaveButton(f) => f.FindSpan(["leave"],.28,.158,.68,.24,.018)
+LeaveButton(f) => f.FindSpan(["leave"],.22,.110,.74,.285,.016)
 RaidView(f) => f.Find(["view"],.315,.53,.495,.67)
 RaidTitle(f) => f.Find(["raidTitle"],.34,.045,.66,.19)
+
+; Detects the "RAID CLEARED!" popup (gold banner + red STOP AUTO + slate LEAVE) and returns the LEAVE button center.
+RaidClearedLeave(f) {
+    gx1 := Round(f.w*.32), gx2 := Round(f.w*.68)
+    gy1 := Round(f.h*.12), gy2 := Round(f.h*.30)
+    goldRows := 0
+    y := gy1
+    while y <= gy2 {
+        rowGold := 0, rowTot := 0, x := gx1
+        while x <= gx2 {
+            c := NumGet(f.data,4*(y*f.w+x),"uint")
+            r := (c>>16)&255, g := (c>>8)&255, b := c&255
+            if r>200 && g>165 && b<95
+                rowGold++
+            rowTot++, x += 4
+        }
+        if rowTot && rowGold/rowTot >= 0.45
+            goldRows++
+        y += 2
+    }
+    if goldRows < 4
+        return false
+    rx1 := Round(f.w*.22), rx2 := Round(f.w*.49)
+    ry1 := Round(f.h*.65), ry2 := Round(f.h*.90)
+    rMinX := f.w, rMaxX := -1, rMinY := f.h, rMaxY := -1, rCnt := 0
+    y := ry1
+    while y <= ry2 {
+        x := rx1
+        while x <= rx2 {
+            c := NumGet(f.data,4*(y*f.w+x),"uint")
+            r := (c>>16)&255, g := (c>>8)&255, b := c&255
+            if r>165 && g<95 && b<110 && r>g*1.8 {
+                rCnt++
+                if x < rMinX
+                    rMinX := x
+                if x > rMaxX
+                    rMaxX := x
+                if y < rMinY
+                    rMinY := y
+                if y > rMaxY
+                    rMaxY := y
+            }
+            x += 2
+        }
+        y += 2
+    }
+    bw := rMaxX - rMinX, bh := rMaxY - rMinY
+    if rCnt < 120 || bw < Round(f.w*.10) || bh < Round(f.h*.03)
+        return false
+    if rCnt / Max(1, (bw/2 + 1)*(bh/2 + 1)) < 0.35
+        return false
+    lx1 := Max(0, f.w - rMaxX), lx2 := Min(f.w - 1, f.w - rMinX)
+    lCnt := 0, lTot := 0, y := rMinY
+    while y <= rMaxY {
+        x := lx1
+        while x <= lx2 {
+            c := NumGet(f.data,4*(y*f.w+x),"uint")
+            r := (c>>16)&255, g := (c>>8)&255, b := c&255
+            if r>=70 && r<=145 && g>=65 && g<=140 && b>=80 && b<=155 && Abs(r-g)<25
+                lCnt++
+            lTot++, x += 2
+        }
+        y += 2
+    }
+    if !lTot || lCnt/lTot < 0.35
+        return false
+    return {key:"raidClearedLeave",x:Round((lx1+lx2)/2),y:Round((rMinY+rMaxY)/2),w:lx2-lx1,h:bh}
+}
 
 ; Use the title as the origin and its width as the scale of the Raid Boss panel.
 RaidPoint(t,dx,dy) => {key:"raid",x:t.x+Round(dx*t.w/145),y:t.y+Round(dy*t.w/145)}
@@ -49,24 +117,37 @@ RaidState(f) {
 }
 
 LeaveRaid(id,f) {
-    p := LeaveButton(f)
-    if !p
-        return false
-    Press(id,f,p)
-    next := Capture(id)
-    if next.x!=f.x || next.y!=f.y || next.w!=f.w || next.h!=f.h
-        return false
-    ; Confirmation replaces the text on the same button.
-    if RaidHud(next) {
-        if !RaidColor(next,{x:p.x-Round(p.w*.53),y:p.y-Round(p.h*.65)})
-            return false
-        Press(id,next,p)
-    }
-    loop 12 {
-        Sleep 300
-        next := Capture(id)
-        if !RaidHud(next) && !LeaveButton(next) && WaveHud(next) && next.Side()
+    cur := f
+    loop 3 {
+        if c := RaidClearedLeave(cur) {
+            Press(id,cur,c)
+        } else if p := LeaveButton(cur) {
+            Press(id,cur,p)
+            next := Capture(id)
+            if next.x!=cur.x || next.y!=cur.y || next.w!=cur.w || next.h!=cur.h
+                return false
+            if c := RaidClearedLeave(next) {
+                Press(id,next,c)
+            } else if RaidHud(next) {
+                ; Confirmation replaces the text on the same button.
+                if !RaidColor(next,{x:p.x-Round(p.w*.53),y:p.y-Round(p.h*.65)})
+                    goto WaitNext
+                Press(id,next,p)
+            }
+        } else if !RaidHud(cur) && !LeaveButton(cur) && !RaidClearedLeave(cur) && WaveHud(cur) && cur.Side() {
             return true
+        }
+        WaitNext:
+        loop 12 {
+            Sleep 300
+            next := Capture(id)
+            if !RaidHud(next) && !LeaveButton(next) && !RaidClearedLeave(next) && WaveHud(next) && next.Side()
+                return true
+            if c := RaidClearedLeave(next) {
+                Press(id,next,c)
+            }
+        }
+        cur := Capture(id)
     }
     return false
 }
@@ -96,7 +177,7 @@ RunRaid(id,choice) {
                 toggled := true
             } else {
                 Press(id,f,panel.solo)
-                loop 12 {
+                loop 16 {
                     if RaidHud(Capture(id))
                         return 30
                     Sleep 350

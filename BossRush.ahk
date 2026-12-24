@@ -4,6 +4,8 @@
 #Include BossLabels.ahk
 #Include RaidLabels.ahk
 #Include Raids.ahk
+#Include FoodLabels.ahk
+#Include Food.ahk
 CoordMode "Mouse", "Screen"
 stopEvent := 0
 DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
@@ -124,14 +126,20 @@ RunRush(id, focusFirst := false, raid := 0) {
         Press(id,f,closeMark)
         f := Capture(id)
     }
-    if RaidHud(f) || LeaveButton(f) {
-        if !RaidHud(f) || !LeaveRaid(id,f)
+    if RaidHud(f) || LeaveButton(f) || RaidClearedLeave(f) {
+        if !LeaveRaid(id,f)
             return 35
     }
     ; Retry navigation only when the very same label is still visible.
-    step := 0, retryAt := 0, retried := false
-    loop 15 {
+    step := 0, retryAt := 0, retried := false, recoveredRaid := false
+    loop 20 {
         f := Capture(id)
+        if RaidClearedLeave(f) {
+            if !LeaveRaid(id,f)
+                return 35
+            step := 0, retryAt := 0, retried := false
+            continue
+        }
         if f.Boss() {
             step := 2, retryAt := 0
             a := f.Action()
@@ -147,6 +155,24 @@ RunRush(id, focusFirst := false, raid := 0) {
                     Sleep 350
                     if !Capture(id).Boss()
                         return 0
+                }
+                ; START RUSH did not close the panel — close it so a hidden Raid underneath can be left cleanly.
+                f := Capture(id)
+                closeMark := f.Find(["close"], .81,.03,.995,.22)
+                if closeMark
+                    Press(id,f,closeMark)
+                if !recoveredRaid {
+                    f := Capture(id)
+                    if !(RaidHud(f) || LeaveButton(f) || RaidClearedLeave(f)) {
+                        Sleep 450
+                        f := Capture(id)
+                    }
+                    if RaidHud(f) || LeaveButton(f) || RaidClearedLeave(f) {
+                        if !LeaveRaid(id,f)
+                            return 35
+                        recoveredRaid := true, step := 0, retryAt := 0, retried := false
+                        continue
+                    }
                 }
                 return 12
             }
@@ -170,6 +196,49 @@ RunRush(id, focusFirst := false, raid := 0) {
     return step = 2 ? (retryAt ? 19 : 22) : 11
 }
 
+RunFeed(id, food, hours, focusFirst := false) {
+    if !WinActive(id) || WinGetProcessName(id) != "RobloxPlayerBeta.exe"
+        return 13
+    if focusFirst
+        FocusCaption(id)
+    return EatFood(id,food,hours)
+}
+
+RunAfk(id, focusFirst := false) {
+    if !WinActive(id) || WinGetProcessName(id) != "RobloxPlayerBeta.exe"
+        return 13
+    if focusFirst
+        FocusCaption(id)
+    f := Capture(id)
+    ; If a modal with a top-right X (such as PLAY) is already open, close it.
+    if c := PlayCloseButton(f) {
+        Press(id, f, c)
+        return 40
+    }
+    p := f.Side()
+    if !p
+        return 41
+    Press(id, f, p)
+    closed := false
+    loop 8 {
+        Sleep 250
+        next := Capture(id)
+        if c := PlayCloseButton(next) {
+            Press(id, next, c)
+            closed := true
+            break
+        }
+    }
+    if !closed
+        return 41
+    loop 6 {
+        Sleep 200
+        if !PlayCloseButton(Capture(id))
+            return 40
+    }
+    return 40
+}
+
 try {
     if A_Args.Length >= 2 && A_Args[1] = "--inspect" {
         pic := LoadPicture(A_Args[2])
@@ -181,9 +250,23 @@ try {
         else
             f := Frame(0,offset,NumGet(bm,4,"int"),NumGet(bm,8,"int")-offset,pic)
         DllCall("DeleteObject","ptr",pic)
-        for p in [RaidState(f),RaidHud(f),LeaveButton(f),f.Find(["autoOn"],.35,.75,.65,.98), f.Side(), f.Swords(), f.Menu(), f.Boss(), f.Action(), f.Find(["close"],.81,.03,.995,.22)]
+        for p in [RaidState(f),RaidHud(f),LeaveButton(f),RaidClearedLeave(f),PlayCloseButton(f),f.Find(["autoOn"],.35,.75,.65,.98), f.Side(), f.Swords(), f.Menu(), f.Boss(), f.Action()]
             if p
                 FileAppend(p.key " " p.x "," p.y " ", "*")
+        if b := FoodButton(f)
+            FileAppend("bagButton " b.x "," b.y " ", "*")
+        if p := FoodPopup(f)
+            FileAppend("replacePopup close " p.close.x "," p.close.y (p.replace ? " replace " p.replace.x "," p.replace.y : "") " ", "*")
+        if v := FoodView(f) {
+            FileAppend("bag " v.x "," v.y " ", "*")
+            if page := FoodPage(f,v) {
+                FileAppend("food ", "*")
+                for state in page
+                    FileAppend((state = "" ? "?" : SubStr(state,1,1)), "*")
+                now := FoodRunning(f,v)
+                FileAppend(" running " now.slot " left " now.left " ", "*")
+            }
+        }
         ExitApp 0
     }
     ; A manager already running during an update still passes just the HWND.
@@ -197,7 +280,12 @@ try {
         focus := A_Args.Length >= 3 && A_Args[3] = "focus"
         raid := 0
         if A_Args.Length > (focus ? 3 : 2) {
-            if !RegExMatch(A_Args[A_Args.Length],"^raid([123])$",&m)
+            extra := A_Args[A_Args.Length]
+            if extra = "afk"
+                ExitApp RunAfk("ahk_id " A_Args[1], focus)
+            if RegExMatch(extra,"^feed([1-9]|10)x([1-5])$",&m)
+                ExitApp RunFeed("ahk_id " A_Args[1], Integer(m[1]), Integer(m[2]), focus)
+            if !RegExMatch(extra,"^raid([123])$",&m)
                 ExitApp 14
             raid := Integer(m[1])
         }

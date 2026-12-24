@@ -2,7 +2,7 @@
 $script:UpdateRepo     = 'trikipark/RobloxMultiAcc'
 $script:UpdateBranch   = 'main'
 $script:UpdateInterval = 300   # seconds between checks
-$script:UpdateState    = @{ NextCheck = [datetime]::MinValue; Job = $null; Handle = $null; Mode = ''; PendingSha = $null }
+$script:UpdateState    = @{ NextCheck = [datetime]::MinValue; Job = $null; Handle = $null; Mode = ''; PendingSha = $null; AvailableSha = $null; AvailableMsg = ''; NotifiedSha = $null; ManualInstall = $false }
 $script:UpdatingRestart = $false
 
 function Get-LocalVersionPath($root) { Join-Path $root '.version' }
@@ -10,7 +10,7 @@ function Get-LocalVersionPath($root) { Join-Path $root '.version' }
 function Get-LocalVersion($root) {
     $vp = Get-LocalVersionPath $root
     if (Test-Path -LiteralPath $vp) {
-        $v = (Get-Content -LiteralPath $vp -Raw -ErrorAction SilentlyContinue).Trim()
+        $v = "$(Get-Content -LiteralPath $vp -Raw -ErrorAction SilentlyContinue)".Trim()
         if ($v -match '^[0-9a-f]{40}$') { return $v }
     }
     if (Test-Path -LiteralPath (Join-Path $root '.git')) {
@@ -69,7 +69,7 @@ function Start-UpdateDownloadJob($targetRoot, $sha) {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             New-Item -ItemType Directory -Path $tmp -Force | Out-Null
             $zip = Join-Path $tmp 'main.zip'
-            $url = "https://github.com/$repo/archive/refs/heads/$branch.zip"
+            $url = "https://github.com/$repo/archive/$sha.zip"   # exactly the version that was offered, even if a newer one lands meanwhile
             Invoke-WebRequest -Uri $url -OutFile $zip -Headers @{ 'User-Agent' = 'MultiRobloxManager' } -TimeoutSec 30 -UseBasicParsing -ErrorAction Stop
             $ext = Join-Path $tmp 'src'
             Expand-Archive -LiteralPath $zip -DestinationPath $ext -Force
@@ -121,54 +121,94 @@ function Restart-ManagerAfterUpdate($root) {
     if ($script:form) { $script:form.Close() }
 }
 
+function Update-InstallButtonUi {
+    if (!$script:btnInstallUpdate) { return }
+    $downloading = [bool]($script:UpdateState.Job -and $script:UpdateState.Mode -eq 'download')
+    $hasUpdate = [bool]$script:UpdateState.AvailableSha
+    $script:btnInstallUpdate.Visible = ($hasUpdate -or $downloading)
+    $script:btnInstallUpdate.Enabled = !$downloading
+    $text = if ($downloading) { 'Installing...' } else { 'Install new update' }
+    if ($script:btnInstallUpdate.Text -ne $text) {
+        $script:btnInstallUpdate.Text = $text
+        $script:btnInstallUpdate.Invalidate()
+    }
+    if ($script:Tips -and $hasUpdate) {
+        $short = $script:UpdateState.AvailableSha.Substring(0, 7)
+        $tip = "Install update ($short): $($script:UpdateState.AvailableMsg)"
+        if ($script:Tips.GetToolTip($script:btnInstallUpdate) -ne $tip) {
+            $script:Tips.SetToolTip($script:btnInstallUpdate, $tip)
+        }
+    }
+}
+
+function Invoke-ManualUpdate($root) {
+    $sha = $script:UpdateState.AvailableSha
+    if (!$sha) { return }
+    if ($script:UpdateState.Job -and $script:UpdateState.Mode -eq 'download') { return }
+    if ($script:UpdateState.Job) { Stop-UpdateJob }
+    $script:UpdateState.PendingSha = $sha
+    $script:UpdateState.ManualInstall = $true
+    Write-Log "Downloading update $($sha.Substring(0, 7))..."
+    Start-UpdateDownloadJob $root $sha
+    Update-InstallButtonUi
+}
+
 function Update-AutoUpdate($root) {
-    if ($Snapshot -or !$script:chkUpdate -or !$script:chkUpdate.Checked) { return }
+    if ($Snapshot) { return }
     $now = Get-Date
 
     # Poll an in-flight background job.
     if ($script:UpdateState.Job) {
-        if (!$script:UpdateState.Handle.IsCompleted) { return }
+        if (!$script:UpdateState.Handle.IsCompleted) { Update-InstallButtonUi; return }
         $mode = $script:UpdateState.Mode
         $res = $null
         try { $res = $script:UpdateState.Job.EndInvoke($script:UpdateState.Handle) | Select-Object -First 1 } catch {}
         Stop-UpdateJob
         if ($mode -eq 'check') {
             $script:UpdateState.NextCheck = $now.AddSeconds($script:UpdateInterval)
-            if (!$res -or !$res.Ok) { return }
+            if (!$res -or !$res.Ok) { Update-InstallButtonUi; return }
             $local = Get-LocalVersion $root
             if (!$local) {
                 # First run from a ZIP download: record current main SHA as baseline.
                 Set-Content -LiteralPath (Get-LocalVersionPath $root) -Value $res.Sha -NoNewline -Encoding ASCII
+                Update-InstallButtonUi
                 return
             }
             if ($local -ne $res.Sha) {
+                $script:UpdateState.AvailableSha = $res.Sha
+                $script:UpdateState.AvailableMsg = $res.Message
                 $short = $res.Sha.Substring(0, 7)
-                Write-Log "Update available ($short): $($res.Message). Will apply when idle..."
-                $script:UpdateState.PendingSha = $res.Sha
+                if ($script:UpdateState.NotifiedSha -ne $res.Sha) {
+                    Write-Log "Update available ($short): $($res.Message). Click 'Install new update' to apply."
+                    $script:UpdateState.NotifiedSha = $res.Sha
+                }
+            } else {
+                $script:UpdateState.AvailableSha = $null
+                $script:UpdateState.AvailableMsg = ''
+                $script:UpdateState.PendingSha = $null
             }
+            Update-InstallButtonUi
         } elseif ($mode -eq 'download') {
             $script:UpdateState.PendingSha = $null
+            $script:UpdateState.ManualInstall = $false
             if ($res -and $res.Ok) {
+                $script:UpdateState.AvailableSha = $null
+                Update-InstallButtonUi
                 Write-Log "Updated to $($res.Sha.Substring(0, 7)). Restarting manager..."
                 Restart-ManagerAfterUpdate $root
             } else {
                 $err = if ($res) { $res.Error } else { 'unknown error' }
-                Write-Log "Auto-update failed: $err"
+                Write-Log "Update failed: $err"
                 $script:UpdateState.NextCheck = $now.AddSeconds($script:UpdateInterval)
+                Update-InstallButtonUi
             }
         }
         return
     }
 
-    # Apply a pending update once Boss Rush and launch queue are idle.
-    if ($script:UpdateState.PendingSha) {
-        if ($script:Boss.Running -or $script:Boss.Recording -or $script:Pending.Count -or $script:Queue.Count) { return }
-        Write-Log "Downloading update $($script:UpdateState.PendingSha.Substring(0, 7))..."
-        Start-UpdateDownloadJob $root $script:UpdateState.PendingSha
-        return
-    }
+    Update-InstallButtonUi
 
-    # Schedule periodic checks.
+    # Schedule periodic checks so the "Install new update" button appears when a new version is pushed.
     if ($now -ge $script:UpdateState.NextCheck) {
         Start-UpdateCheckJob
     }

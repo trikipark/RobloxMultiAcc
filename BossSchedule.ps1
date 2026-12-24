@@ -2,6 +2,8 @@
 $script:BossNext = @{}
 $script:RaidChoices = @('Infinite', 'Arsenal Horror', 'Siege Golem', 'Twin Devils')
 $script:RaidChecks = @{}
+$script:LastActivity = @{}   # account name -> UTC ticks of last macro/user activity (for 15m anti-AFK)
+$script:AfkRetryAt = @{}     # account name -> UTC ticks to retry anti-AFK after a transient skip
 function Get-RaidIndex($value) {
     if ([string]$value -match '^[1-3]$') { return [int]$value }
     return 0
@@ -15,6 +17,25 @@ function Test-BossRushEnabled($account) {
     if ($null -eq $account.PSObject.Properties['BossRush'] -or $null -eq $account.BossRush) { return $true }
     return [bool]$account.BossRush
 }
+function Test-NewAccount($account) {
+    if ($null -eq $account) { return $false }
+    if ($account -is [hashtable]) {
+        if (!$account.ContainsKey('NewAccount') -or $null -eq $account['NewAccount']) { return $false }
+        return [bool]$account['NewAccount']
+    }
+    if ($null -eq $account.PSObject.Properties['NewAccount'] -or $null -eq $account.NewAccount) { return $false }
+    return [bool]$account.NewAccount
+}
+# Slots in the game's Food Bag, left to right and top to bottom.
+$script:FoodChoices = @('Onigiri', 'Dango', 'Taiyaki', 'Ramen', 'Meat on Bone', 'Deluxe Sushi', 'Fire Curry', 'Celestial Shaved Ice', 'Dragon Bun', 'Cosmic Parfait')
+function Get-FoodHours($value) {   # hours to fill up to; one food lasts an hour, five is the game's limit
+    if ([string]$value -match '^[1-5]$') { return [int]$value }
+    return 0
+}
+function Get-FoodType($value) {
+    if ([string]$value -match '^([1-9]|10)$') { return [int]$value }
+    return 1
+}
 $script:BossLayout = $null
 $script:BossWorker = Join-Path $PSScriptRoot 'BossRush.ahk'
 $script:BossExe = Join-Path $env:ProgramFiles 'AutoHotkey\v2\AutoHotkey64.exe'
@@ -22,7 +43,7 @@ $script:BossExe = Join-Path $env:ProgramFiles 'AutoHotkey\v2\AutoHotkey64.exe'
 function Import-BossDeadlines($saved, $utc) {
     foreach ($entry in $saved.PSObject.Properties) {
         $ticks = 0L
-        if ($entry.Name -notmatch '^(account/.+|raid/.+|client/\d+/\d+)$') { continue }
+        if ($entry.Name -notmatch '^(account/.+|raid/.+|food/.+|client/\d+/\d+)$') { continue }
         if ([long]::TryParse([string]$entry.Value, [ref]$ticks) -and $ticks -gt $utc.Ticks) {
             $script:BossNext[$entry.Name] = $ticks
         }
@@ -44,29 +65,78 @@ function Sync-BossBinding($name, $client, $utc) {
     }
 }
 
-function Get-BossTarget($clients, $utc) {
+function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false) {
     $raidTarget = $null
+    $feedTarget = $null
     foreach ($client in ($clients | Sort-Object { Get-StartTime $_ })) {
         if ($client.MainWindowHandle -eq [IntPtr]::Zero -or $script:Logs[$client.Id].Reason) { continue }
         $name = ($script:Bindings.GetEnumerator() | Where-Object { $_.Value.Pid -eq $client.Id } | Select-Object -First 1).Key
         $acct = if ($name) { Find-Account $name } else { $null }
-        if ($acct -and !(Test-BossRushEnabled $acct)) { continue }
+        $rushOn = $rush -and (!$acct -or (Test-BossRushEnabled $acct))
+        # Only a bound account has a food setting to follow.
+        $hours = if ($feed -and $acct) { Get-FoodHours $acct.Food } else { 0 }
+        if (!$rushOn -and !$hours) { continue }
         $clientKey = Get-BossClientKey $client
         if (!$name -and !$clientKey) { continue }
         $key = if ($name) { "account/$name" } else { $clientKey }
-        $target = @{ Key = $key; ClientKey = $clientKey; Label = $(if ($name) { $name } else { "PID $($client.Id)" }); Handle = [long]$client.MainWindowHandle; Raid = 0 }
-        if ($script:BossNext[$key] -le $utc.Ticks -and (!$clientKey -or $script:BossNext[$clientKey] -le $utc.Ticks)) { return $target }
-        # Give all due Rush checks priority. Only a bound account can start a raid.
-        if ($raidTarget -or !$name -or !$clientKey -or $script:BossNext["raid/$key"] -le $utc.AddSeconds(45).Ticks) { continue }
+        $target = @{ Key = $key; ClientKey = $clientKey; Label = $(if ($name) { $name } else { "PID $($client.Id)" }); Handle = [long]$client.MainWindowHandle; Raid = 0; Feed = 0 }
+        if ($rushOn -and $script:BossNext[$key] -le $utc.Ticks -and (!$clientKey -or $script:BossNext[$clientKey] -le $utc.Ticks)) { return $target }
+        if ($hours -and !$feedTarget -and $script:BossNext["food/$key"] -le $utc.Ticks) {
+            $feedTarget = $target.Clone()
+            $feedTarget.Feed = $hours
+            $feedTarget.Food = Get-FoodType $acct.FoodType
+        }
+        # Give all due Rush checks priority, then food. Only a bound account can start a raid.
+        if (!$rushOn -or $raidTarget -or !$name -or !$clientKey -or $script:BossNext["raid/$key"] -le $utc.AddSeconds(45).Ticks) { continue }
         $raid = Get-RaidIndex $acct.Raid
         if (!$raid -or $script:RaidChecks["$clientKey/$raid"] -gt $utc.Ticks) { continue }
         $target.Raid = $raid
         $raidTarget = $target
     }
+    if ($feedTarget) { return $feedTarget }
     return $raidTarget
 }
 
+# Exit codes are listed at the top of Food.ahk.
+function Set-FeedResult($target, $code, $utc) {
+    $minutes = 5
+    $food = $script:FoodChoices[$target.Food - 1]
+    $result = switch ($code) {
+        { $_ -ge 1000 -and $_ -lt 7000 } {
+            $eaten = [math]::Floor($code / 1000) - 1
+            $rest = $code % 1000
+            $minutes = [math]::Max(1, $rest % 500)
+            $text = if ($eaten) { "ate $eaten $food" } else { "$food is already full" }
+            if ($rest -ge 500) { $text += ', replacing another food' }
+            $text += " ($(Format-FoodTime $minutes) left)"
+            # A refill counts as full from five minutes short.
+            if ($minutes -lt 60 * $target.Feed - 5) { $text += ", not enough for $($target.Feed) hours" }
+            $text
+            break
+        }
+        40 { $minutes = 30; "no $food left to eat" }
+        46 { 'waiting for the Food Bag, could not open it' }
+        47 { "could not read the $food button, nothing eaten" }
+        48 { "could not read the $food timer, nothing eaten" }
+        49 { $minutes = 30; "clicked EAT on $food but could not confirm it" }
+        { $_ -in 13,16,17 } { $minutes = 2; 'interrupted (window or mouse moved)' }
+        default { "worker error $code" }
+    }
+    $next = $utc.AddMinutes($minutes)
+    $script:BossNext["food/$($target.Key)"] = $next.Ticks
+    Write-Log "Auto Feed ($($target.Label)): $result. Next check $($next.ToLocalTime().ToString('HH:mm:ss'))."
+}
+function Format-FoodTime($minutes) { '{0}:{1:00}' -f [math]::Floor($minutes / 60), ($minutes % 60) }
+
+# Look at every account's food now instead of waiting for its timer.
+function Reset-FeedTimers {
+    foreach ($key in @($script:BossNext.Keys)) { if ($key -like 'food/*') { $script:BossNext.Remove($key) } }
+}
+
 function Set-BossResult($target, $code, $utc) {
+    # Codes where the worker stopped before clicking anything: Roblox saw no input, so the anti-AFK timer keeps running.
+    if ($target.Label -and $code -notin 11,13,14,15,16,17) { $script:LastActivity[$target.Label] = $utc.Ticks }
+    if ($target.Feed) { Set-FeedResult $target $code $utc; return }
     if ($target.Raid) {
         $retry = $utc.AddMinutes(1)
         $message = switch ($code) {
@@ -83,7 +153,7 @@ function Set-BossResult($target, $code, $utc) {
     }
     $minutes = 2
     $result = switch ($code) {
-        0  { $minutes = 60; 'Start Rush clicked, menu closed' }
+        0  { $minutes = 65; 'Start Rush clicked, menu closed' }
         10 { $minutes = 5; 'resting' }
         11 { 'no Play button or known menu visible' }
         35 { 'could not confirm leaving raid' }
@@ -137,13 +207,16 @@ function Sync-BossLayout($clients, $now) {
 }
 
 function Update-BossSchedule($clients) {
-    if ($Snapshot -or !$script:chkBoss.Checked -or $script:Boss.Running -or $script:Boss.Recording) { return }
+    $rush = [bool]$script:chkBoss.Checked
+    $feed = [bool]$script:chkFood.Checked
+    if ($Snapshot -or (!$rush -and !$feed) -or $script:Boss.Running -or $script:Boss.Recording) { return }
     if (!(Sync-BossLayout $clients (Get-Date))) { return }
-    $target = Get-BossTarget $clients ([datetime]::UtcNow)
+    $target = Get-BossTarget $clients ([datetime]::UtcNow) $rush $feed
     if (!$target) { return }
     if (!(Test-Path $script:BossExe) -or !(Test-Path $script:BossWorker)) {
-        Write-Log 'Boss Rush needs AutoHotkey v2 (64-bit) and BossRush.ahk.'
+        Write-Log 'Boss Rush and Auto Feed need AutoHotkey v2 (64-bit) and BossRush.ahk.'
         $script:chkBoss.Checked = $false
+        $script:chkFood.Checked = $false
         return
     }
     $script:Boss.Running = $true
@@ -163,21 +236,111 @@ function Update-BossSchedule($clients) {
             $argsText = '/ErrorStdOut "' + $script:BossWorker + '" ' + $target.Handle + ' ' + $eventName
             if ($needsFocus) { $argsText += ' focus' }
             if ($target.Raid) { $argsText += " raid$($target.Raid)" }
+            if ($target.Feed) { $argsText += " feed$($target.Food)x$($target.Feed)" }
+            $limit = if ($target.Feed) { 75 } else { 30 }   # five foods take a while
             $worker = Start-Process -FilePath $script:BossExe -ArgumentList $argsText -WindowStyle Hidden -PassThru
             $watch = [Diagnostics.Stopwatch]::StartNew()
-            while (!$worker.HasExited -and !$script:Boss.Abort -and $watch.Elapsed.TotalSeconds -lt 30) { Wait-Ui 50 }
+            while (!$worker.HasExited -and !$script:Boss.Abort -and $watch.Elapsed.TotalSeconds -lt $limit) { Wait-Ui 50 }
             if ($script:Boss.Abort) { return }
             $code = if ($worker.HasExited) { $worker.ExitCode } else { 15 }
         }
         Set-BossResult $target $code ([datetime]::UtcNow)
         Save-Config
     } catch {
-        Write-Log "Boss Rush paused: $($_.Exception.Message)"
+        Write-Log "Boss Rush and Auto Feed paused: $($_.Exception.Message)"
         $script:chkBoss.Checked = $false
+        $script:chkFood.Checked = $false
     } finally {
         if ($worker) {
             if (!$worker.HasExited) {
                 # Prevent new presses and let a held mouse button release before stopping.
+                [void]$cancel.Set()
+                if (!$worker.WaitForExit(500)) { try { $worker.Kill() } catch {} }
+            }
+            $worker.Dispose()
+        }
+        if ($cancel) { $cancel.Dispose() }
+        $script:Boss.Running = $false
+        Set-BossUi
+    }
+}
+
+function Get-AfkTarget($clients, $utc) {
+    $idleSpan = [timespan]::FromMinutes(15).Ticks
+    foreach ($client in ($clients | Sort-Object { Get-StartTime $_ })) {
+        if ($client.MainWindowHandle -eq [IntPtr]::Zero -or $script:Logs[$client.Id].Reason) { continue }
+        $name = ($script:Bindings.GetEnumerator() | Where-Object { $_.Value.Pid -eq $client.Id } | Select-Object -First 1).Key
+        if (!$name) { continue }
+        $acct = Find-Account $name
+        if (!(Test-NewAccount $acct)) { continue }
+        if (!$script:LastActivity.ContainsKey($name)) {
+            $script:LastActivity[$name] = $utc.Ticks
+            continue
+        }
+        if ($script:AfkRetryAt.ContainsKey($name) -and $script:AfkRetryAt[$name] -gt $utc.Ticks) { continue }
+        if (($utc.Ticks - $script:LastActivity[$name]) -ge $idleSpan) {
+            return @{ Label = $name; Handle = [long]$client.MainWindowHandle }
+        }
+    }
+    return $null
+}
+
+function Update-AfkSchedule($clients) {
+    if ($Snapshot -or $script:Boss.Running -or $script:Pending.Count -or $script:Queue.Count -or $script:InstallerBusy) { return }
+    $utc = [datetime]::UtcNow
+    # Reset idle timer if the user is actively clicking inside a bound New Account window.
+    $fg = [Tiler]::Foreground()
+    if ($fg -and [Tiler]::KeyDown(0x01)) {
+        foreach ($client in $clients) {
+            if ([long]$client.MainWindowHandle -eq $fg) {
+                $n = ($script:Bindings.GetEnumerator() | Where-Object { $_.Value.Pid -eq $client.Id } | Select-Object -First 1).Key
+                if ($n) { $script:LastActivity[$n] = $utc.Ticks }
+                break
+            }
+        }
+    }
+    $target = Get-AfkTarget $clients $utc
+    if (!$target) { return }
+    if (!(Test-Path $script:BossExe) -or !(Test-Path $script:BossWorker)) { return }
+    $script:Boss.Running = $true
+    $script:Boss.Abort = $false
+    $worker = $null
+    $cancel = $null
+    try {
+        Set-BossUi
+        $code = 13
+        $needsFocus = ![Tiler]::IsForeground($target.Handle)
+        if ([Tiler]::Focus($target.Handle)) {
+            Wait-Ui 650
+            if ($script:Boss.Abort) { return }
+            if ([Tiler]::IsForeground($target.Handle)) {
+                $eventName = 'Local\BossRushStop-' + [guid]::NewGuid()
+                $cancel = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
+                $argsText = '/ErrorStdOut "' + $script:BossWorker + '" ' + $target.Handle + ' ' + $eventName
+                if ($needsFocus) { $argsText += ' focus' }
+                $argsText += ' afk'
+                $worker = Start-Process -FilePath $script:BossExe -ArgumentList $argsText -WindowStyle Hidden -PassThru
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                while (!$worker.HasExited -and !$script:Boss.Abort -and $watch.Elapsed.TotalSeconds -lt 15) { Wait-Ui 50 }
+                if ($script:Boss.Abort) { return }
+                $code = if ($worker.HasExited) { $worker.ExitCode } else { 15 }
+            }
+        }
+        $nowUtc = [datetime]::UtcNow
+        if ($code -eq 40) {
+            $script:LastActivity[$target.Label] = $nowUtc.Ticks
+            $script:AfkRetryAt.Remove($target.Label)
+            $nextAt = $nowUtc.AddMinutes(15).ToLocalTime().ToString('HH:mm:ss')
+            Write-Log "Anti-AFK ($($target.Label)): clicked Play and closed menu. Next check $nextAt."
+        } else {
+            $script:AfkRetryAt[$target.Label] = $nowUtc.AddMinutes(1).Ticks
+            Write-Log "Anti-AFK ($($target.Label)): skipped (code $code), retrying in 1 min."
+        }
+    } catch {
+        $script:AfkRetryAt[$target.Label] = ([datetime]::UtcNow).AddMinutes(1).Ticks
+    } finally {
+        if ($worker) {
+            if (!$worker.HasExited) {
                 [void]$cancel.Set()
                 if (!$worker.WaitForExit(500)) { try { $worker.Kill() } catch {} }
             }
