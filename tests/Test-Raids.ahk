@@ -79,21 +79,40 @@ try {
     shiftedHud := Fixture().Draw("raidHud",400,23,0xf5d570).Draw("leave",358,119).Draw("autoOn",479,119)
     micHud := Fixture().Draw("raidHud",432,21,0xf5d570).Draw("leave",386,115).Draw("autoOn",508,115)
     farLeftHud := Fixture().Draw("raidHud",345,24,0xf5d570).Draw("leave",310,120).Draw("autoOn",428,120)
+    ; Shifted-down HUD with full gold borders, RANKS/REWARDS badges, pale cream-gold text,
+    ; and gold damage counter right below RAID BOSS (must not bridge RAID BOSS to right border).
+    lowHud := Fixture().Draw("raidHud",440,34,0xecd09d).Draw("leave",395,142).Draw("autoOn",515,142)
+    loop 48 {
+        lowHud.Pixel(385,20+A_Index,0xe8b848).Pixel(615,20+A_Index,0xe8b848)
+    }
+    loop 230 {
+        farLeftHud.Pixel(295+A_Index,12,0xffcc00)
+        lowHud.Pixel(385+A_Index,21,0xe8b848).Pixel(385+A_Index,67,0xe8b848)
+    }
+    ; Gold damage counter below RAID BOSS extending near right border
+    loop 8 {
+        yRow := 52 + A_Index
+        loop 85
+            lowHud.Pixel(520+A_Index,yRow,0xf0a828)
+    }
     loop 24 {
         shiftedHud.Pixel(348,16+A_Index,0xffcc00).Pixel(588,16+A_Index,0xffcc00)
         micHud.Pixel(380,16+A_Index,0xffcc00).Pixel(605,16+A_Index,0xffcc00)
         farLeftHud.Pixel(295,16+A_Index,0xffcc00).Pixel(525,16+A_Index,0xffcc00)
     }
-    loop 230 {
-        farLeftHud.Pixel(295+A_Index,12,0xffcc00)
-    }
-    if WaveHud(hud) || WaveHud(playMenu)
+    ; Tall 2-account window (944x993): LEAVE RAID sits higher as a fraction (~13% height).
+    tallHud := Fixture(944,993).Draw("raidHud",430,28,0xecd09d).Draw("leave",385,128).Draw("autoOn",510,128)
+    if WaveHud(hud) || WaveHud(playMenu) || WaveHud(lowHud)
         throw Error("Non-wave screen accepted")
     queue := [shiftedHud]
     AssertRun(RunRaid(0,2)=30,"")
     queue := [micHud]
     AssertRun(RunRaid(0,2)=30,"")
     queue := [farLeftHud]
+    AssertRun(RunRaid(0,2)=30,"")
+    queue := [lowHud]
+    AssertRun(RunRaid(0,2)=30,"")
+    queue := [tallHud]
     AssertRun(RunRaid(0,2)=30,"")
     confirm := Fixture().Draw("raidHud",424,21,0xffcc00).Pixel(375,113,0xc93b43)
     for boss in [1,2,3] {

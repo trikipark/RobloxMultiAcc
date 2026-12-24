@@ -37,7 +37,7 @@ class Frame {
                 loop width {
                     c := NumGet(ptr, "uint"), ptr += 4
                     r := (c>>16)&255, g := (c>>8)&255, b := c&255
-                    hit := gold ? (r>210 && g>155 && b<135) : red ? (r>235 && g<105 && b<125) : (r>180 && g>180 && b>180)
+                    hit := gold ? (r>185 && g>145 && b<180 && (r-b)>35) : red ? (r>235 && g<105 && b<125) : (r>180 && g>180 && b>180)
                     line .= hit ? "1" : "0"
                 }
             }
@@ -57,80 +57,126 @@ class Frame {
     }
     ; Group gold columns into words before measuring height. The counter can
     ; shift the centered heading or have taller digits when a run resets.
-    WaveWord() {
-        left := Floor(this.w*.34), right := Floor(this.w*.66)
-        top := Floor(this.h*.029), bottom := Floor(this.h*.069)
-        gap := Max(4,Round(this.h*.012))
-        rows := [], last := -1, origin := left
-        loop right-left+gap {
-            x := left+A_Index-1, ink := false
-            loop bottom-top {
-                y := top+A_Index-1
-                hit := false
-                if x < right {
-                    c := NumGet(this.data,4*(y*this.w+x),"uint")
-                    hit := ((c>>16)&255)>210 && ((c>>8)&255)>155 && (c&255)<100
-                }
-                if rows.Length < A_Index
-                    rows.Push("")
-                rows[A_Index] .= hit ? "1" : "0"
-                if hit
-                    ink := true
-            }
-            if ink
-                last := x
-            if last < 0 || x-last < gap
-                continue
-            firstY := top
-            while rows.Length && !InStr(rows[1],"1") {
-                rows.RemoveAt(1)
-                firstY++
-            }
-            while rows.Length && !InStr(rows[rows.Length],"1")
-                rows.Pop()
-            if rows.Length >= 4 && (word := MatchLine(rows,["wave"],origin,firstY))
-                return word
-            rows := [], last := -1, origin := x+1
-        }
-        return false
-    }
-    ; Split a horizontal strip into separate ink spans by blank column gaps so
-    ; neighboring borders or buttons never merge with the target label.
+    WaveWord() => this.FindSpan(["wave"], .22, .010, .78, .110, .012)
+    ; Isolate 2D text islands inside a region after stripping gold box borders,
+    ; so neighboring borders, icons, or rows above/below never merge with the label.
     FindSpan(keys, left, top, right, bottom, gapFrac) {
         x0 := Floor(this.w*left), x1 := Floor(this.w*right)
         y0 := Floor(this.h*top), y1 := Floor(this.h*bottom)
+        gw := x1 - x0, gh := y1 - y0
+        if gw < 4 || gh < 4
+            return false
         gap := Max(4, Round(this.w*gapFrac))
-        gold := keys[1] = "raidHud", red := keys[1] = "close"
-        rows := [], last := -1, origin := x0
-        loop x1-x0+gap {
-            x := x0+A_Index-1, ink := false
-            loop y1-y0 {
-                y := y0+A_Index-1, hit := false
-                if x < x1 {
-                    c := NumGet(this.data,4*(y*this.w+x),"uint")
-                    r := (c>>16)&255, g := (c>>8)&255, b := c&255
-                    hit := gold ? (r>210 && g>155 && b<135) : red ? (r>235 && g<105 && b<125) : (r>180 && g>180 && b>180)
+        maxHBorder := Max(24, Round(this.w*0.14))
+        maxVCnt := Floor(gh*0.45)
+        gold := keys[1] = "raidHud" || keys[1] = "wave", red := keys[1] = "close"
+        g := Buffer(gw*gh, 0)
+        loop gh {
+            ry := A_Index - 1, y := y0 + ry
+            ptr := this.data + (y*this.w + x0)*4
+            rowOff := ry*gw
+            loop gw {
+                c := NumGet(ptr, "uint"), ptr += 4
+                r := (c>>16)&255, gr := (c>>8)&255, b := c&255
+                if gold ? (r>185 && gr>145 && b<180 && (r-b)>35) : red ? (r>235 && gr<105 && b<125) : (r>180 && gr>180 && b>180)
+                    NumPut("uchar", 1, g, rowOff + A_Index - 1)
+            }
+            if gold {
+                segStart := -1, lastHit := -1
+                loop gw + 1 {
+                    rx := A_Index - 1
+                    isHit := rx < gw && NumGet(g, rowOff + rx, "uchar")
+                    if isHit {
+                        if segStart < 0
+                            segStart := rx
+                        lastHit := rx
+                    } else if segStart >= 0 && (rx = gw || rx - lastHit > 4) {
+                        if lastHit - segStart + 1 > maxHBorder {
+                            k := segStart
+                            while k <= lastHit
+                                NumPut("uchar", 0, g, rowOff + k++)
+                        }
+                        segStart := -1, lastHit := -1
+                    }
                 }
-                if rows.Length < A_Index
-                    rows.Push("")
-                rows[A_Index] .= hit ? "1" : "0"
-                if hit
-                    ink := true
             }
-            if ink
-                last := x
-            if last < 0 || x-last < gap
+        }
+        if gold {
+            loop gw {
+                rx := A_Index - 1, vc := 0
+                loop gh
+                    vc += NumGet(g, (A_Index-1)*gw + rx, "uchar")
+                if vc > maxVCnt {
+                    loop gh
+                        NumPut("uchar", 0, g, (A_Index-1)*gw + rx)
+                }
+            }
+        }
+        parent := [], boxes := [], prevSegs := []
+        FindRoot(id) {
+            while parent[id] != id {
+                parent[id] := parent[parent[id]]
+                id := parent[id]
+            }
+            return id
+        }
+        UnionId(a, b) {
+            ra := FindRoot(a), rb := FindRoot(b)
+            if ra = rb
+                return ra
+            parent[rb] := ra
+            ba := boxes[ra], bb := boxes[rb]
+            if bb.x0 < ba.x0
+                ba.x0 := bb.x0
+            if bb.x1 > ba.x1
+                ba.x1 := bb.x1
+            if bb.y0 < ba.y0
+                ba.y0 := bb.y0
+            if bb.y1 > ba.y1
+                ba.y1 := bb.y1
+            return ra
+        }
+        loop gh {
+            ry := A_Index - 1, rowOff := ry*gw, curSegs := []
+            s0 := -1, last := -1
+            loop gw + 1 {
+                rx := A_Index - 1
+                hit := rx < gw && NumGet(g, rowOff + rx, "uchar")
+                if hit {
+                    if s0 < 0
+                        s0 := rx
+                    last := rx
+                } else if s0 >= 0 && (rx = gw || rx - last > gap) {
+                    id := parent.Length + 1
+                    parent.Push(id)
+                    boxes.Push({x0:s0, x1:last, y0:ry, y1:ry})
+                    for ps in prevSegs
+                        if s0 <= ps.x1 + gap && last >= ps.x0 - gap
+                            id := UnionId(id, ps.id)
+                    curSegs.Push({x0:s0, x1:last, id:id})
+                    s0 := -1, last := -1
+                }
+            }
+            prevSegs := curSegs
+        }
+        for i, p in parent {
+            if p != i
                 continue
-            firstY := y0
-            while rows.Length && !InStr(rows[1],"1") {
-                rows.RemoveAt(1)
-                firstY++
+            bx := boxes[i]
+            bh := bx.y1 - bx.y0 + 1
+            if bh < 4 || bh > 60
+                continue
+            rows := []
+            ry := bx.y0
+            while ry <= bx.y1 {
+                line := "", rowOff := ry*gw, rx := bx.x0
+                while rx <= bx.x1
+                    line .= NumGet(g, rowOff + rx++, "uchar") ? "1" : "0"
+                rows.Push(line)
+                ry++
             }
-            while rows.Length && !InStr(rows[rows.Length],"1")
-                rows.Pop()
-            if rows.Length >= 4 && rows.Length <= 60 && (found := MatchLine(rows,keys,origin,firstY))
+            if found := MatchLine(rows, keys, x0 + bx.x0, y0 + bx.y0)
                 return found
-            rows := [], last := -1, origin := x+1
         }
         return false
     }
@@ -155,7 +201,7 @@ class Frame {
                 if run >= 26 && run <= 110 && y >= run && x-run < run*.75 {
                     mid := x-run//2
                     if this.BladePair(mid,y,run)
-                        return {key:"swords",x:mid,y:y-Round(run*.23),h:Round(run/6)}
+                        return {key:"swords",x:mid,y:y-Round(run*.23),h:Round(run/6),w:run}
                 }
                 run := 0
             }
@@ -195,6 +241,42 @@ class Frame {
         c := NumGet(this.data, (this.w*a.y+a.x)*4, "uint")
         return Abs(((c>>16)&255)-214)<40 && Abs(((c>>8)&255)-126)<40 && (c&255)<80 ? a : false
     }
+}
+
+; The red X of an open panel.
+PlayCloseButton(f) {
+    if c := f.Find(["close"], .81, .03, .995, .22)
+        return c
+    rx1 := Round(f.w*.84), rx2 := Round(f.w*.985)
+    ry1 := Round(f.h*.04), ry2 := Round(f.h*.24)
+    minX := f.w, maxX := -1, minY := f.h, maxY := -1, cnt := 0
+    y := ry1
+    while y <= ry2 {
+        x := rx1
+        while x <= rx2 {
+            c := NumGet(f.data, 4*(y*f.w+x), "uint")
+            r := (c>>16)&255, g := (c>>8)&255, b := c&255
+            if r>160 && g<90 && b<95 && r>g*1.8 {
+                cnt++
+                if x < minX
+                    minX := x
+                if x > maxX
+                    maxX := x
+                if y < minY
+                    minY := y
+                if y > maxY
+                    maxY := y
+            }
+            x += 2
+        }
+        y += 2
+    }
+    bw := maxX - minX, bh := maxY - minY
+    if cnt < 45 || bw < 14 || bw > 70 || bh < 14 || bh > 60
+        return false
+    if cnt / Max(1, (bw/2 + 1)*(bh/2 + 1)) < 0.40
+        return false
+    return {key:"playClose", x:Round((minX+maxX)/2), y:Round((minY+maxY)/2), w:bw, h:bh}
 }
 
 MatchLine(rows, keys, x, y) {
