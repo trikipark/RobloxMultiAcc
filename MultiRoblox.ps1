@@ -26,6 +26,7 @@ $script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; La
 . (Join-Path $PSScriptRoot 'BossSchedule.ps1')
 . (Join-Path $PSScriptRoot 'AutoUpdate.ps1')
 . (Join-Path $PSScriptRoot 'FpsCap.ps1')
+. (Join-Path $PSScriptRoot 'Mute.ps1')
 $script:InTick     = $false
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
@@ -257,6 +258,7 @@ function Import-Config {
         if ($null -eq $j.BossNext) { $script:Cfg.BossRush = $false }
         Import-BossDeadlines $j.BossNext ([datetime]::UtcNow)
         if ($null -ne $j.FpsOriginal) { $script:FpsOriginal = $j.FpsOriginal -as [int] }
+        $script:VolumeOriginal = Get-OwnVolume $j.VolumeOriginal
         foreach ($s in @($j.BossSteps)) {
             if ($s -and $null -ne $s.X -and $null -ne $s.Y) { [void]$script:BossSteps.Add(@{ X = [double]$s.X; Y = [double]$s.Y; Wait = [int]$s.Wait }) }
         }
@@ -270,7 +272,7 @@ function Import-Config {
                                               BossRush = $(if ($null -ne $a.BossRush) { [bool]$a.BossRush } else { $true })
                                               NewAccount = $(if ($null -ne $a.NewAccount) { [bool]$a.NewAccount } else { $false })
                                               Raid = Get-RaidIndex $a.Raid; Food = Get-FoodHours $a.Food; FoodType = Get-FoodType $a.FoodType
-                                              Fps = Get-FpsCap $a.Fps })
+                                              Fps = Get-FpsCap $a.Fps; Mute = [bool]$a.Mute })
             }
         }
     } catch {
@@ -288,7 +290,7 @@ function Save-Config {
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
             BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
-            FpsOriginal = $script:FpsOriginal
+            FpsOriginal = $script:FpsOriginal; VolumeOriginal = $script:VolumeOriginal
             Accounts = @($script:Accounts) }
     $tmp = "$($script:ConfigPath).tmp"
     try {
@@ -321,14 +323,6 @@ function Write-Log($msg) {
         $box.SelectionStart = $box.TextLength
     }
     $box.ScrollToCaret()
-}
-
-# Short text for the Game column.
-function Format-Game($url) {
-    if ($url -match 'privateServerLinkCode=|/share\?') { return 'Private server link' }
-    if ($url -match 'placeId=(\d+)') { return "Place $($Matches[1])" }
-    if ($url -match '/games/(\d+)') { return "Place $($Matches[1])" }
-    return $url
 }
 
 function Get-StartTime($p) { try { $p.StartTime } catch { $null } }
@@ -402,6 +396,7 @@ function Start-Account($acct) {
     $proc = [IO.Path]::GetFileNameWithoutExtension($path)
     $before = @([Tiler]::GetBrowserWindows($proc))   # so the new window can be recognised later, for the refresh fix
     Set-ClientFpsCap $acct
+    Set-ClientMute $acct
     Start-Process -FilePath $path -ArgumentList @("--profile-directory=`"$folder`"", '--new-window', $acct.Url) | Out-Null
     [void]$script:Pending.Add(@{ Name = $acct.Name; Time = Get-Date; Hinted = $false; Proc = $proc; Before = $before; Hwnd = [long]0; Refreshes = 0 })
     Write-Log "Launching '$($acct.Name)' in $($acct.Browser) (profile folder $folder). If the browser asks to open Roblox, allow it."
@@ -1972,7 +1967,7 @@ function Show-AccountDialog($acct) {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = if ($script:Accounts -contains $acct) { 'Edit account' } else { 'Add account' }
     $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.KeyPreview = $true
-    $f.ClientSize = New-Object System.Drawing.Size(480, 817); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:Font
+    $f.ClientSize = New-Object System.Drawing.Size(480, 849); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:Font
     Enable-DoubleBuffer $f
     $script:dlgDwmBorder = $false
     $f.Add_HandleCreated({ param($s, $e)
@@ -2031,6 +2026,7 @@ function Show-AccountDialog($acct) {
     $chk = New-At (New-Toggle 'Auto-rejoin when the client closes or disconnects' $false) 25 651
     $chkRush = New-At (New-Toggle 'Include in Auto Boss Rush (1h)' $true) 25 683
     $chkNewAcc = New-At (New-Toggle 'New account (anti-AFK every 15m)' $false) 25 715
+    $chkMute = New-At (New-Toggle 'Mute the game (from its next launch)' ([bool]$acct.Mute)) 25 747
 
     $x = New-Object System.Windows.Forms.Button
     $x.FlatStyle = 'Flat'; $x.FlatAppearance.BorderSize = 0; $x.Cursor = 'Hand'; $x.AccessibleName = 'Close'; $x.DialogResult = 'Cancel'
@@ -2046,14 +2042,14 @@ function Show-AccountDialog($acct) {
     })
     # added in tab order
     $f.Controls.AddRange(@((New-InputBox $txtName 84), (New-Picker $cmbBrowser 159), $pickProfile, (New-InputBox $txtGame 329),
-        $boxDelay, $pickFps, (New-Picker $raid 519), $pickFood, $pickHours, $chk, $chkRush, $chkNewAcc))
+        $boxDelay, $pickFps, (New-Picker $raid 519), $pickFood, $pickHours, $chk, $chkRush, $chkNewAcc, $chkMute))
 
     $txtName.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'e.g. Alt 4') })
     $txtGame.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'Place ID or roblox.com link') })
 
     # handlers must NOT use GetNewClosure(): that gives them a private $script: scope and the result would be lost
     $script:dlgResult = $null
-    $script:dlg = @{ Form = $f; PickProfile = $pickProfile; Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @(); Game = $txtGame; Rejoin = $chk; BossRush = $chkRush; NewAccount = $chkNewAcc; Delay = $txtDelay; Raid = $raid; Food = $hours; FoodType = $food; Fps = $fps; Editing = $acct }
+    $script:dlg = @{ Form = $f; PickProfile = $pickProfile; Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @(); Game = $txtGame; Rejoin = $chk; BossRush = $chkRush; NewAccount = $chkNewAcc; Delay = $txtDelay; Raid = $raid; Food = $hours; FoodType = $food; Fps = $fps; Mute = $chkMute; Editing = $acct }
     if ($acct) {
         $txtName.Text = $acct.Name; $cmbBrowser.SelectedItem = $acct.Browser; $txtGame.Text = $acct.Url; $chk.Checked = $acct.Rejoin
         $chkRush.Checked = Test-BossRushEnabled $acct
@@ -2068,12 +2064,12 @@ function Show-AccountDialog($acct) {
 
     $cancel = New-Button 'Dismiss'
     $cancel.AutoSize = $false; $cancel.Size = New-Object System.Drawing.Size(104, 36)
-    $cancel.Location = New-Object System.Drawing.Point(235, 763); $cancel.DialogResult = 'Cancel'
+    $cancel.Location = New-Object System.Drawing.Point(235, 795); $cancel.DialogResult = 'Cancel'
     $cancel.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#222222'); $cancel.ForeColor = [System.Drawing.ColorTranslator]::FromHtml('#d8d8d8')
 
     $ok = New-Button 'Save'
     $ok.AutoSize = $false; $ok.Size = New-Object System.Drawing.Size(106, 36)
-    $ok.Location = New-Object System.Drawing.Point(349, 763)
+    $ok.Location = New-Object System.Drawing.Point(349, 795)
     $ok.BackColor = [System.Drawing.Color]::White; $ok.ForeColor = [System.Drawing.Color]::Black
     $f.Controls.AddRange(@($cancel, $ok, $x)); $f.CancelButton = $cancel
 
@@ -2087,7 +2083,7 @@ function Show-AccountDialog($acct) {
         elseif (-not $profile) { $err = 'Pick a browser profile. (If the list is empty, open that browser once so it creates its profiles.)' }
         elseif (-not $url) { $err = 'Game must be a place ID or a https://www.roblox.com/... link.' }
         if ($err) { [System.Windows.Forms.MessageBox]::Show($err, 'Multi Roblox') | Out-Null; return }
-        $script:dlgResult = @{ Name = $name; Browser = [string]$d.Browser.SelectedItem; Profile = $profile; Url = $url; Rejoin = [bool]$d.Rejoin.Checked; BossRush = [bool]$d.BossRush.Checked; NewAccount = [bool]$d.NewAccount.Checked; Delay = [math]::Min(3600, [int]($d.Delay.Text -replace '\D', '')); Raid = $d.Raid.SelectedIndex; Food = $d.Food.SelectedIndex; FoodType = $d.FoodType.SelectedIndex + 1; Fps = $script:FpsChoices[$d.Fps.SelectedIndex] }
+        $script:dlgResult = @{ Name = $name; Browser = [string]$d.Browser.SelectedItem; Profile = $profile; Url = $url; Rejoin = [bool]$d.Rejoin.Checked; BossRush = [bool]$d.BossRush.Checked; NewAccount = [bool]$d.NewAccount.Checked; Delay = [math]::Min(3600, [int]($d.Delay.Text -replace '\D', '')); Raid = $d.Raid.SelectedIndex; Food = $d.Food.SelectedIndex; FoodType = $d.FoodType.SelectedIndex + 1; Fps = $script:FpsChoices[$d.Fps.SelectedIndex]; Mute = [bool]$d.Mute.Checked }
         $d.Form.DialogResult = 'OK'
     })
 
@@ -2351,6 +2347,7 @@ function Update-Tick {
     }
 
     Update-FpsCap
+    Update-Mute
 
     $script:FreeGb = [Skin]::FreeGb()
     $mb = [int](($procs | Measure-Object WorkingSet64 -Sum).Sum / 1MB)
@@ -2398,10 +2395,21 @@ function Update-AccountList {
         }
         else { $status = 'Stopped'; $col = $script:C.Muted }
         @{ Key = $n; Tag = $null; Color = $col; New = ($n -eq $saved)
-           Cells = @($n, "$($a.Browser) / $($a.Profile)", (Format-Game $a.Url), $(if ($a.Rejoin) { 'Yes' } else { 'No' }),
-                     $(if ([int]$a.Delay -gt 0) { "$([int]$a.Delay)s" } else { '-' }), (Format-FpsCap $a.Fps), $(if (Test-BossRushEnabled $a) { $script:RaidChoices[(Get-RaidIndex $a.Raid)] } else { 'Off' }),
+           Cells = @($n, "$($a.Browser) / $($a.Profile)", $(if ($a.Rejoin) { 'Yes' } else { 'No' }),
+                     $(if (Test-BossRushEnabled $a) { $script:RaidChoices[(Get-RaidIndex $a.Raid)] } else { 'Off' }),
                      $(if (Get-FoodHours $a.Food) { "$($script:FoodChoices[(Get-FoodType $a.FoodType) - 1]) $($a.Food)h" } else { 'Off' }), $status) }
     })
+}
+
+function Get-SelectedAccounts { @($script:lvAccts.SelectedItems | ForEach-Object { Find-Account $_.Text } | Where-Object { $_ }) }
+
+function Set-SelectedMute([bool]$mute) {
+    $changed = @(Get-SelectedAccounts | Where-Object { [bool]$_.Mute -ne $mute })
+    if (-not $changed.Count) { return }
+    foreach ($a in $changed) { $a.Mute = $mute }
+    Save-Config
+    Update-AccountList
+    Write-Log "$(if ($mute) { 'Muted' } else { 'Unmuted' }) from the next launch: $(@($changed | ForEach-Object { $_.Name }) -join ', ')."
 }
 
 # Highlights the account that was just added or edited for a few seconds.
@@ -2433,7 +2441,7 @@ function Update-BossTimers {
 function Build-Form {
     $form = New-Object DarkChromeForm
     $script:form = $form
-    $form.Text = 'Multi Roblox Manager'; $form.StartPosition = 'CenterScreen'; $form.ClientSize = New-Object System.Drawing.Size(1100, 794)
+    $form.Text = 'Multi Roblox Manager'; $form.StartPosition = 'CenterScreen'; $form.ClientSize = New-Object System.Drawing.Size(1100, 848)
     $form.MinimumSize = New-Object System.Drawing.Size(1060, 734); $form.BackColor = $script:C.Bg; $form.ForeColor = $script:C.Fg; $form.Font = $script:Font
     $script:AppIcon = New-AppIcon; $form.Icon = $script:AppIcon
 
@@ -2446,7 +2454,7 @@ function Build-Form {
         $g
     }
     $gap = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
-    $tl = New-Grid @(, @('Percent', 100)) @(@('Absolute', 38), @('Percent', 50), @('Percent', 50), @('Absolute', 196))
+    $tl = New-Grid @(, @('Percent', 100)) @(@('Absolute', 38), @('Percent', 53), @('Percent', 47), @('Absolute', 196))
     $tl.Padding = New-Object System.Windows.Forms.Padding(14, 6, 14, 14)
     $form.Controls.Add($tl)
 
@@ -2501,7 +2509,7 @@ function Build-Form {
 
     # accounts
     $pa = New-Card; $pa.Margin = $gap
-    $script:lvAccts = New-DarkList @(@('Account', 135), @('Browser / profile', 145), @('Game', 140), @('Auto-rejoin', 95), @('Delay', 55), @('Max FPS', 75), @('Boss Rush', 125), @('Auto Feed', 125), @('Status', 190))
+    $script:lvAccts = New-DarkList @(@('Account', 180), @('Browser / profile', 190), @('Auto-rejoin', 130), @('Boss Rush', 160), @('Auto Feed', 200), @('Status', 200))
     $bAdd = New-IconButton 'add' 'Add account'; $bEdit = New-IconButton 'edit' 'Edit account'; $bDup = New-IconButton 'duplicate' 'Duplicate account'
     $bDel = New-IconButton 'remove' 'Remove account'; $bDel.ForeColor = $script:C.Red
     $bStop = New-IconButton 'stop' 'Stop'; $bLaunch = New-IconButton 'launch' 'Launch'
@@ -2652,7 +2660,8 @@ function Build-Form {
             # A changed food is checked soon instead of waiting out the old timer.
             if ($a.Food -ne $r.Food -or $a.FoodType -ne $r.FoodType) { $script:BossNext.Remove("food/account/$old") }
             if ($a.Fps -ne $r.Fps -and $script:Bindings.ContainsKey($old)) { Write-Log "'$($r.Name)': the new Max FPS applies the next time it launches." }
-            foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps') { $a[$k] = $r[$k] }
+            if ([bool]$a.Mute -ne $r.Mute -and $script:Bindings.ContainsKey($old)) { Write-Log "'$($r.Name)': the new mute setting applies the next time it launches." }
+            foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute') { $a[$k] = $r[$k] }
             if ($old -ne $r.Name) {
                 foreach ($tbl in $script:Bindings, $script:Due, $script:Tries, $script:LastActivity, $script:AfkRetryAt) { if ($tbl.ContainsKey($old)) { $tbl[$r.Name] = $tbl[$old]; $tbl.Remove($old) } }
                 foreach ($kind in 'account/', 'raid/account/', 'food/account/') {   # Boss Rush, raid and food timers
@@ -2695,7 +2704,7 @@ function Build-Form {
         $it = $script:lvAccts.SelectedItems | Select-Object -First 1
         if (-not $it) { return }
         $a = Find-Account $it.Text
-        $copy = @{}; foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps') { $copy[$k] = $a[$k] }
+        $copy = @{}; foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute') { $copy[$k] = $a[$k] }
         $base = "$($a.Name) copy"; $n = $base; $i = 2
         while (Find-Account $n) { $n = "$base $i"; $i++ }
         $copy.Name = $n
@@ -2713,8 +2722,16 @@ function Build-Form {
         $mi.Padding = New-Object System.Windows.Forms.Padding(8, 4, 16, 4); $mi.Tag = $entry[1]
         $mi.Add_Click({ param($s, $e) $s.Tag.PerformClick() })
     }
+    # Works on every selected account. Its text and Tag (mute or unmute) are set when the menu opens.
+    $script:muteItem = $mi = New-Object System.Windows.Forms.ToolStripMenuItem
+    $mi.ForeColor = $script:C.Fg; $mi.Padding = New-Object System.Windows.Forms.Padding(8, 4, 16, 4)
+    $mi.Add_Click({ param($s, $e) Set-SelectedMute ([bool]$s.Tag) })
+    $acctMenu.Items.Insert(4, $mi)
     $script:lvAccts.Add_MouseUp({ param($s, $e)
-        if ($e.Button -eq 'Right' -and $s.SelectedItems.Count -gt 0) { $script:acctMenu.Show($s, $e.Location) }
+        if ($e.Button -ne 'Right' -or $s.SelectedItems.Count -eq 0) { return }
+        $loud = @(Get-SelectedAccounts | Where-Object { -not $_.Mute }).Count
+        $script:muteItem.Tag = $loud -gt 0; $script:muteItem.Text = if ($loud) { 'Mute' } else { 'Unmute' }
+        $script:acctMenu.Show($s, $e.Location)
     })
 
     $script:clientMenu = $clientMenu = New-Object System.Windows.Forms.ContextMenuStrip
@@ -2788,7 +2805,7 @@ function Build-Form {
         Stop-UpdateJob
         [UiAnimator]::Shutdown()
         $script:Boss.Abort = $true
-        $script:timer.Stop(); if (-not $Snapshot) { Restore-FpsCap }; Save-Config; Disable-Lock
+        $script:timer.Stop(); if (-not $Snapshot) { Restore-FpsCap; Restore-Volume }; Save-Config; Disable-Lock
         $script:notify.Visible = $false; $script:notify.Dispose()
     })
     $form.Add_Shown({
