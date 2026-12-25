@@ -20,7 +20,7 @@ $script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
                        RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
-                       BossRush = $false; AutoFeed = $false }
+                       BossRush = $false; AutoFeed = $false; Pixelmas = $false }
 $script:BossSteps  = New-Object System.Collections.ArrayList   # hashtables: X, Y (0..1 of the client area), Wait (ms to wait after the click)
 $script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; LastClick = $null; WasDown = $false }
 . (Join-Path $PSScriptRoot 'BossSchedule.ps1')
@@ -250,7 +250,7 @@ function Import-Config {
     try {
         $j = Get-Content -LiteralPath $script:ConfigPath -Raw | ConvertFrom-Json
         if ($null -eq $j) { throw 'config.json is empty' }
-        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'AutoFeed') {
+        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'AutoFeed', 'Pixelmas') {
             if ($null -eq $j.$k -or ($script:Cfg[$k] -isnot [bool] -and $null -eq ($j.$k -as [double]))) { continue }   # a number that isn't one keeps its default
             $script:Cfg[$k] = $j.$k
         }
@@ -271,6 +271,7 @@ function Import-Config {
                                               Url = [string]$a.Url; Rejoin = [bool]$a.Rejoin; Delay = [int]($a.Delay -as [int])
                                               BossRush = $(if ($null -ne $a.BossRush) { [bool]$a.BossRush } else { $true })
                                               NewAccount = $(if ($null -ne $a.NewAccount) { [bool]$a.NewAccount } else { $false })
+                                              Pixelmas = Test-PixelmasEnabled $a
                                               Raid = Get-RaidIndex $a.Raid; Food = Get-FoodHours $a.Food; FoodType = Get-FoodType $a.FoodType
                                               Fps = Get-FpsCap $a.Fps; Mute = [bool]$a.Mute })
             }
@@ -289,7 +290,7 @@ function Save-Config {
     $o = @{ LowPriority = [bool]$script:chkPrio.Checked; Rejoin = [bool]$script:chkRejoin.Checked
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
-            BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
+            BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; Pixelmas = [bool]$script:chkPixelmas.Checked; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
             FpsOriginal = $script:FpsOriginal; VolumeOriginal = $script:VolumeOriginal
             Accounts = @($script:Accounts) }
     $tmp = "$($script:ConfigPath).tmp"
@@ -309,8 +310,8 @@ function Write-Log($msg) {
     if ($TileOnly) { Write-Host $msg; return }
     $box = $script:txtLog
     $color = if ($msg -match 'error|failed|[Cc]ould not|unconfirmed|unverified|interrupted|disconnected|not found|giving up|no stable|no profile|lock is OFF|holds the lock') { $script:C.Red }
-             elseif ($msg -match 'is running \(PID|Start Rush clicked|raid HUD detected|lock acquired|Update installed|Added account|clicked Play and closed menu|: ate \d') { $script:C.Green }
-             elseif ($msg -match 'Warning|waiting for|resting|nothing eaten|: no .+ left to eat|paused|no client|no Play button|no Roblox|Rejoining|refreshed|installer|disappeared|Update available|left its browser') { $script:C.Amber }
+             elseif ($msg -match 'is running \(PID|Start Rush clicked|raid HUD detected|raid started|lock acquired|Update installed|Added account|clicked Play and closed menu|: ate \d') { $script:C.Green }
+             elseif ($msg -match 'Warning|waiting for|resting|nothing eaten|: no .+ left to eat|paused|no client|no Play button|no Pixelmas button|no Roblox|Rejoining|refreshed|installer|disappeared|Update available|left its browser') { $script:C.Amber }
              elseif ($msg -match 'Launching|Queued|Tiled|Closed|Stopped|checking first window|Downloading update') { RGB '#7db8e8' }
              else { $script:C.Fg }
     $box.SelectionStart = $box.TextLength
@@ -1189,6 +1190,30 @@ function New-LockButton {
         [System.Windows.Forms.TextRenderer]::DrawText($g, $state, $script:Font, (New-Object System.Drawing.Rectangle(($w + 36), 0, 60, $s.Height)), $script:C.Muted, $flags)
         Write-FocusLine $g $s
     })
+    $b
+}
+
+# One tab above the pages. Its Tag is the page it opens; the green dot says Pixelmas is on.
+function New-TabButton($text, $page) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $text; $b.Tag = $page; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.Cursor = 'Hand'; $b.AutoSize = $false
+    $b.Size = New-Object System.Drawing.Size(([System.Windows.Forms.TextRenderer]::MeasureText($text, $script:FontBold).Width + 38), 28)
+    $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, 4, 0)
+    Add-HoverRedraw $b
+    $b.Add_Paint({ param($s, $e)
+        $g = $e.Graphics
+        $g.Clear($s.Parent.BackColor)
+        $on = $script:Page -eq $s.Tag
+        if ($on) { Write-RoundRect $g $script:C.Sel 0 0 ($s.Width - 1) ($s.Height - 1) 7 }
+        $color = if ($on -or (Test-Hover $s)) { [System.Drawing.Color]::White } else { $script:C.Muted }
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $script:FontBold, $s.ClientRectangle, $color, [System.Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, SingleLine')
+        if ($s.Tag -eq 'pixelmas' -and $script:chkPixelmas.Checked) {
+            $dot = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#10b981'))
+            $g.SmoothingMode = 'AntiAlias'; $g.FillEllipse($dot, ($s.Width - 13), 11, 6, 6); $dot.Dispose()
+        }
+        Write-FocusLine $g $s
+    })
+    $b.Add_Click({ param($s, $e) Set-Page $s.Tag })
     $b
 }
 
@@ -2374,6 +2399,7 @@ function Update-Tick {
 
     Set-BossUi
     Update-BossTimers
+    if ($script:Page -eq 'pixelmas') { Update-PixelmasPage }
     Update-BossSchedule $procs
     Update-AfkSchedule $procs
     Update-AutoUpdate $PSScriptRoot
@@ -2418,6 +2444,56 @@ function Set-Saved($name) {
     Update-AccountList
 }
 
+function Set-Page($page) {
+    $script:Page = $page
+    if ($page -eq 'pixelmas') { Update-PixelmasPage }
+    foreach ($k in $script:Pages.Keys) { $script:Pages[$k].Visible = $k -eq $page }
+    foreach ($b in $script:Tabs) { $b.Invalidate() }
+}
+
+# The Pixelmas tab: one switch per account, with what its last check found.
+function Update-PixelmasPage {
+    $names = @($script:Accounts | ForEach-Object { $_.Name }) -join "`n"
+    if ($script:PixelmasNames -cne $names) {
+        $script:PixelmasNames = $names
+        $list = $script:pixelmasList
+        $list.SuspendLayout()
+        foreach ($c in @($list.Controls)) { $list.Controls.Remove($c); $c.Dispose() }
+        $list.RowStyles.Clear(); $list.RowCount = 0
+        foreach ($a in $script:Accounts) {
+            $t = New-Toggle $a.Name (Test-PixelmasEnabled $a); $t.Tag = $a.Name; $t.Margin = New-Object System.Windows.Forms.Padding(0, 5, 30, 5)
+            $t.Add_CheckedChanged({ param($s, $e)
+                $acct = Find-Account $s.Tag
+                if (!$acct) { return }
+                $acct.Pixelmas = $s.Checked
+                Save-Config; Update-PixelmasPage
+            })
+            $l = New-Label '' $true; $l.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+            $row = $list.RowCount++
+            $list.Controls.Add($t, 0, $row); $list.Controls.Add($l, 1, $row)
+        }
+        $list.ResumeLayout()
+    }
+    $utc = [datetime]::UtcNow
+    for ($i = 0; $i -lt $script:Accounts.Count; $i++) {
+        $a = $script:Accounts[$i]; $state = $script:PixelmasState[$a.Name]
+        $color = $script:C.Muted
+        $text = if (!(Test-PixelmasEnabled $a)) { 'Skipped' }
+                elseif (!$script:Bindings.ContainsKey($a.Name)) { 'Game not running' }
+                elseif (!$script:chkPixelmas.Checked) { 'Ready' }
+                elseif (!$state) { $color = $script:C.Amber; 'Waiting for its turn' }
+                else {
+                    $color = if ($state.Code -in 50, 51) { $script:C.Green } else { $script:C.Amber }
+                    $min = [int][math]::Ceiling(($state.Next - $utc).TotalMinutes)
+                    $state.Text.Substring(0, 1).ToUpper() + $state.Text.Substring(1) + $(if ($min -gt 0) { ". Next check in $min min" } else { '. Checking again soon' })
+                }
+        $l = $script:pixelmasList.GetControlFromPosition(1, $i)
+        if ($l.Text -cne $text) { $l.Text = $text }
+        if ($l.ForeColor.ToArgb() -ne $color.ToArgb()) { $l.ForeColor = $color }
+    }
+    $script:lblPixelmasNone.Visible = !$script:Accounts.Count
+}
+
 # Next Boss Rush check per account, from the saved deadlines.
 function Update-BossTimers {
     $utc = [datetime]::UtcNow
@@ -2454,7 +2530,13 @@ function Build-Form {
         $g
     }
     $gap = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
-    $tl = New-Grid @(, @('Percent', 100)) @(@('Absolute', 38), @('Percent', 53), @('Percent', 47), @('Absolute', 196))
+    # The strip on top stays; the tabs swap the page below it.
+    $tl = New-Grid @(, @('Percent', 100)) @(@('Absolute', 38), @('Percent', 100))
+    $main = New-Grid @(, @('Percent', 100)) @(@('Percent', 53), @('Percent', 47), @('Absolute', 196))
+    $pagePixelmas = New-Card; $pagePixelmas.Visible = $false
+    $script:Page = 'main'; $script:Pages = @{ main = $main; pixelmas = $pagePixelmas }
+    $pageHost = New-Object System.Windows.Forms.Panel; $pageHost.Dock = 'Fill'; $pageHost.BackColor = $script:C.Bg; $pageHost.Margin = New-Object System.Windows.Forms.Padding(0)
+    $pageHost.Controls.AddRange(@($main, $pagePixelmas)); $tl.Controls.Add($pageHost, 0, 1)
     $tl.Padding = New-Object System.Windows.Forms.Padding(14, 6, 14, 14)
     $form.Controls.Add($tl)
 
@@ -2495,6 +2577,8 @@ function Build-Form {
     $script:tglLock = New-LockButton
     $script:tglLock.Add_Click({ Toggle-Lock })
     $left.Controls.Add($script:tglLock)
+    $script:Tabs = @((New-TabButton 'Main' 'main'), (New-TabButton 'Pixelmas' 'pixelmas'))
+    $left.Controls.AddRange($script:Tabs)
     $right = New-Flow; $right.Dock = 'Right'; $right.AutoSize = $true; $right.AutoSizeMode = 'GrowAndShrink'
     $right.BackColor = $script:C.Bg; $right.Padding = New-Object System.Windows.Forms.Padding(0, 6, 4, 0)
     function New-Stat($title) {
@@ -2560,7 +2644,7 @@ function Build-Form {
     $script:chkAuto = New-Toggle 'Launch on start' ([bool]$script:Cfg.AutoLaunch); $script:chkAuto.Margin = New-Object System.Windows.Forms.Padding(0, 3, 0, 0)
     $opt.Controls.AddRange(@($script:chkRejoin, $boxDelay, $lblSec, $pickMax, $script:chkClose, $script:chkAuto))
     $pa.Controls.Add((New-SlimScroll $script:lvAccts 26)); $pa.Controls.Add($opt); $pa.Controls.Add($headA.Panel)
-    $tl.Controls.Add($pa, 0, 1)
+    $main.Controls.Add($pa, 0, 0)
 
     # running clients
     $pc = New-Card; $pc.Margin = $gap
@@ -2579,7 +2663,7 @@ function Build-Form {
     $headC = New-CardHead 'Clients' @($bClose, $bCloseAll, $pickScreen, $bTile)
     $script:noteClients = $headC.Note
     $pc.Controls.Add((New-SlimScroll $script:lvClients 26)); $pc.Controls.Add($headC.Panel)
-    $tl.Controls.Add($pc, 0, 2)
+    $main.Controls.Add($pc, 0, 1)
 
     # bottom row: Boss Rush, app settings, log
     $bottom = New-Grid @(@('Absolute', 350), @('Absolute', 200), @('Percent', 100)) @(, @('Percent', 100))
@@ -2616,14 +2700,29 @@ function Build-Form {
     $logCard.Controls.Add($logPad); $logCard.Controls.Add($headL.Panel)
     $script:txtLog.BackColor = $script:C.Panel
     $bottom.Controls.Add($logCard, 2, 0)
-    $tl.Controls.Add($bottom, 0, 3)
+    $main.Controls.Add($bottom, 0, 2)
+
+    # Pixelmas tab
+    $script:chkPixelmas = New-Toggle 'Auto raid' ([bool]$script:Cfg.Pixelmas); $script:chkPixelmas.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
+    $headP = New-CardHead 'Pixelmas' @($script:chkPixelmas)
+    $headP.Note.Text = 'limited event'
+    $about = New-Object System.Windows.Forms.Label
+    $about.Dock = 'Top'; $about.Height = 62; $about.Padding = New-Object System.Windows.Forms.Padding(9, 4, 9, 0); $about.Font = $script:Font; $about.ForeColor = $script:C.Muted; $about.UseCompatibleTextRendering = $false
+    $about.Text = "Opens Pixelmas > Raid, pages to Blizzard and presses Play Solo on every account you leave on.`nLeaves any other raid first. A game that is not in a raid has to be on the wave screen. Boss Rush still goes first when it is due."
+    $script:pixelmasList = New-Object System.Windows.Forms.TableLayoutPanel
+    $script:pixelmasList.Dock = 'Fill'; $script:pixelmasList.ColumnCount = 2; $script:pixelmasList.AutoScroll = $true; $script:pixelmasList.Padding = New-Object System.Windows.Forms.Padding(12, 4, 9, 4)
+    foreach ($i in 1, 2) { [void]$script:pixelmasList.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize'))) }
+    $script:lblPixelmasNone = New-Label 'Add an account on the Main tab first.' $true
+    $script:lblPixelmasNone.AutoSize = $false; $script:lblPixelmasNone.Dock = 'Top'; $script:lblPixelmasNone.Height = 26; $script:lblPixelmasNone.Padding = New-Object System.Windows.Forms.Padding(9, 0, 0, 0)
+    $pagePixelmas.Controls.Add($script:pixelmasList); $pagePixelmas.Controls.Add($script:lblPixelmasNone); $pagePixelmas.Controls.Add($about); $pagePixelmas.Controls.Add($headP.Panel)
 
     $hints = @(
         @($script:chkRejoin, 'Auto-rejoin when a client closes or disconnects'), @($script:numDelay, 'Seconds to wait before rejoining'),
         @($script:numMax, 'Rejoin tries in a row'), @($script:chkClose, 'Close the browser window once the game opens'),
         @($script:chkAuto, 'Launch all accounts when the manager starts'), @($script:chkPrio, 'Run Roblox clients at lower priority'),
         @($script:chkTray, 'Minimize to the tray'), @($script:chkWin, 'Start with Windows'), @($script:chkBoss, 'Auto Boss Rush every hour'),
-        @($script:chkFood, 'Auto Feed: keep each account on its own food. Turning it on checks everyone now'))
+        @($script:chkFood, 'Auto Feed: keep each account on its own food. Turning it on checks everyone now'),
+        @($script:chkPixelmas, 'Pixelmas event: solo the Krampus raid on Blizzard. Turning it on checks everyone now'))
     foreach ($h in $hints) { $script:Tips.SetToolTip($h[0], $h[1]) }
 
     # ---- actions
@@ -2663,7 +2762,7 @@ function Build-Form {
             if ([bool]$a.Mute -ne $r.Mute -and $script:Bindings.ContainsKey($old)) { Write-Log "'$($r.Name)': the new mute setting applies the next time it launches." }
             foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute') { $a[$k] = $r[$k] }
             if ($old -ne $r.Name) {
-                foreach ($tbl in $script:Bindings, $script:Due, $script:Tries, $script:LastActivity, $script:AfkRetryAt) { if ($tbl.ContainsKey($old)) { $tbl[$r.Name] = $tbl[$old]; $tbl.Remove($old) } }
+                foreach ($tbl in $script:Bindings, $script:Due, $script:Tries, $script:LastActivity, $script:AfkRetryAt, $script:PixelmasState) { if ($tbl.ContainsKey($old)) { $tbl[$r.Name] = $tbl[$old]; $tbl.Remove($old) } }
                 foreach ($kind in 'account/', 'raid/account/', 'food/account/') {   # Boss Rush, raid and food timers
                     if ($script:BossNext.ContainsKey("$kind$old")) { $script:BossNext["$kind$($r.Name)"] = $script:BossNext["$kind$old"]; $script:BossNext.Remove("$kind$old") }
                 }
@@ -2709,7 +2808,7 @@ function Build-Form {
         while (Find-Account $n) { $n = "$base $i"; $i++ }
         $copy.Name = $n
         $r = Show-AccountDialog $copy
-        if ($r) { [void]$script:Accounts.Add($r); Save-Config; Set-Saved $r.Name; Write-Log "Added account '$($r.Name)' (copy of '$($a.Name)')." }
+        if ($r) { $r.Pixelmas = Test-PixelmasEnabled $a; [void]$script:Accounts.Add($r); Save-Config; Set-Saved $r.Name; Write-Log "Added account '$($r.Name)' (copy of '$($a.Name)')." }
     })
     $bTile.Add_Click({ try { [void](Invoke-Tile) } catch { Write-Log $_.Exception.Message } })
 
@@ -2775,6 +2874,13 @@ function Build-Form {
         $script:BossLayout = $null
         if ($script:chkFood.Checked) { Reset-FeedTimers } else { $script:Boss.Abort = $true }
         Save-Config
+        Set-BossUi
+    })
+    $script:chkPixelmas.Add_CheckedChanged({
+        $script:BossLayout = $null
+        if ($script:chkPixelmas.Checked) { Reset-PixelmasTimers } else { $script:Boss.Abort = $true }
+        Save-Config
+        Set-Page $script:Page
         Set-BossUi
     })
     foreach ($c in $script:chkPrio, $script:chkRejoin, $script:chkTray, $script:chkAuto, $script:chkClose) { $c.Add_CheckedChanged({ Save-Config; Set-BossUi }) }

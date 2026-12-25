@@ -6,6 +6,7 @@
 #Include Raids.ahk
 #Include FoodLabels.ahk
 #Include Food.ahk
+#Include Pixelmas.ahk
 CoordMode "Mouse", "Screen"
 stopEvent := 0
 DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
@@ -126,6 +127,10 @@ RunRush(id, focusFirst := false, raid := 0) {
         Press(id,f,closeMark)
         f := Capture(id)
     }
+    if v := PixelView(f) {
+        Press(id,f,v.close)
+        f := Capture(id)
+    }
     if RaidHud(f) || LeaveButton(f) || RaidClearedLeave(f) {
         if !LeaveRaid(id,f)
             return 35
@@ -204,6 +209,14 @@ RunFeed(id, food, hours, focusFirst := false) {
     return EatFood(id,food,hours)
 }
 
+RunPixelmas(id, focusFirst := false) {
+    if !WinActive(id) || WinGetProcessName(id) != "RobloxPlayerBeta.exe"
+        return 13
+    if focusFirst
+        FocusCaption(id)
+    return EnterPixelmas(id)
+}
+
 RunAfk(id, focusFirst := false) {
     if !WinActive(id) || WinGetProcessName(id) != "RobloxPlayerBeta.exe"
         return 13
@@ -253,6 +266,12 @@ try {
         for p in [RaidState(f),RaidHud(f),LeaveButton(f),RaidClearedLeave(f),PlayCloseButton(f),f.Find(["autoOn"],.35,.75,.65,.98), f.Side(), f.Swords(), f.Menu(), f.Boss(), f.Action()]
             if p
                 FileAppend(p.key " " p.x "," p.y " ", "*")
+        if p := PixelButton(f)
+            FileAppend("pixelmasButton " p.x "," p.y " ", "*")
+        if level := RaidLevel(f)
+            FileAppend("raidLevel " level " ", "*")
+        if v := PixelView(f)
+            FileAppend("pixelmas raid" v.raid " level" v.level " ready" v.ready " tab " v.tab.x "," v.tab.y " next " v.next.x "," v.next.y " solo " v.solo.x "," v.solo.y " close " v.close.x "," v.close.y " ", "*")
         if b := FoodButton(f)
             FileAppend("bagButton " b.x "," b.y " ", "*")
         if p := FoodPopup(f)
@@ -283,6 +302,8 @@ try {
             extra := A_Args[A_Args.Length]
             if extra = "afk"
                 ExitApp RunAfk("ahk_id " A_Args[1], focus)
+            if extra = "pixelmas"
+                ExitApp RunPixelmas("ahk_id " A_Args[1], focus)
             if RegExMatch(extra,"^feed([1-9]|10)x([1-5])$",&m)
                 ExitApp RunFeed("ahk_id " A_Args[1], Integer(m[1]), Integer(m[2]), focus)
             if !RegExMatch(extra,"^raid([123])$",&m)

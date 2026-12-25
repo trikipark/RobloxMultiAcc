@@ -4,8 +4,25 @@ LeaveButton(f) => f.FindSpan(["leave"],.22,.110,.74,.285,.016)
 RaidView(f) => f.Find(["view"],.315,.53,.495,.67)
 RaidTitle(f) => f.Find(["raidTitle"],.34,.045,.66,.19)
 
-; Detects the "RAID CLEARED!" popup (gold banner + red STOP AUTO + slate LEAVE) and returns the LEAVE button center.
+; The LEAVE button of the "RAID CLEARED!" popup, in either of its layouts.
 RaidClearedLeave(f) {
+    leave := ClearedLeaveRight(f)
+    return leave ? leave : ClearedLeaveLeft(f)
+}
+; Blue LEAVE left of a red STOP AUTO, seen in the Pixelmas raid. Offsets are in banner widths.
+ClearedLeaveLeft(f) {
+    if !(b := TitleBand(f,true))
+        return false
+    y := b.y+b.w*.964
+    for side in [-1,1]
+        for dx in [-.195,.195]
+            for dy in [-.035,.035]
+                if !Near(f, b.x+(side*.2455+dx)*b.w, y+dy*b.w, side < 0 ? 0x438FD6 : 0xC93B43)
+                    return false
+    return {key:"raidClearedLeave",x:Round(b.x-.2455*b.w),y:Round(y),w:Round(b.w*.43),h:Round(b.w*.1)}
+}
+; Gold banner + red STOP AUTO + slate LEAVE right of it.
+ClearedLeaveRight(f) {
     gx1 := Round(f.w*.32), gx2 := Round(f.w*.68)
     gy1 := Round(f.h*.12), gy2 := Round(f.h*.30)
     goldRows := 0

@@ -10,6 +10,7 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - Closes each account's browser window once its game has opened (switch next to the auto-rejoin setting), so your desktop stays tidy.
 - If the game page opens but Roblox doesn't start, it refreshes the page (F5) after 12 s, up to twice.
 - **Auto Boss Rush (1h)** checks each selected account separately and starts a ready rush with AutoHotkey v2.
+- **Pixelmas** (limited event) has its own tab and solos the Krampus raid on Blizzard for the accounts you choose.
 - **Auto Feed** keeps each account on the food you choose, topping it up or replacing a different one.
 - **Max FPS** gives each account its own frame rate cap.
 - **Mute** starts the accounts you choose with Roblox's volume at 0.
@@ -70,6 +71,24 @@ When a Rush is due, the macro leaves any active raid (clicking **Leave Raid** tw
 
 Named accounts retain their deadlines across rejoins and restarts. Windows without an account binding are tracked by process and start time and cannot be assigned a raid until bound. Different UI scales can prevent recognition. The worker skips unknown labels. To inspect a screenshot without clicking, run AutoHotkey64.exe with arguments `BossRush.ahk --inspect path-to-screenshot.png` from this folder.
 
+## Pixelmas (limited event)
+
+Needs AutoHotkey v2, like Boss Rush, and works with Boss Rush on or off.
+
+1. Open the **Pixelmas** tab and leave on the accounts that should join. Every account is on at first.
+2. Get each game to the Infinite wave screen, or leave it in a raid, with its menus closed.
+3. Turn on **Auto raid**. This checks every client right away. A green dot on the tab shows that it is on. Turn it off to stop.
+
+The worker opens **Pixelmas > Raid**, presses the right arrow until **Blizzard** is showing, and presses **Play Solo**. It starts nothing unless the Raid tab is selected and the difficulty is Blizzard. The game remembers the last tab and difficulty, so it only clicks what is needed. If something can't be confirmed, it closes the menu and tries again after 2 minutes.
+
+- The game's own Auto Raid repeats the fight. Each client is checked again after 30 minutes, and the raid is started again if it is back on waves.
+- An account that is in any other raid, or fighting Krampus on another difficulty, leaves it and starts Krampus on Blizzard. Leaving in the middle of a fight gives no drop for that fight. This includes a raid you start yourself, so turn the account off on the tab first if you want to do another raid.
+- It only leaves a raid when it can read the difficulty under **RAID BOSS** and sees the **Pixelmas** button. Otherwise the raid keeps running.
+- With **Auto 1h** on, a due Boss Rush goes first: it leaves the Krampus raid, starts the Rush, and Krampus starts again once the waves are back. While Pixelmas is on, it replaces the **After Boss Rush** raid of the accounts that join.
+- Windows that are not linked to an account join too. They show up in the log, not on the tab.
+
+When the event ends, turn **Auto raid** off.
+
 ## Auto Feed
 
 Each food lasts one hour, the same food stacks to five, and only one kind runs at a time. Auto Feed needs AutoHotkey v2, like Boss Rush, and works with Boss Rush on or off.
@@ -117,13 +136,14 @@ Run these commands from the extracted repository in Windows PowerShell. All test
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BossSchedule.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Raids.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Pixelmas.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Food.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FpsCap.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mute.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdate.ps1
 ```
 
-The scheduler test simulates four clients across three hourly cycles, including restarts and retries. The raid test requires AutoHotkey v2 and builds synthetic frames from the bundled label samples. It checks all three tabs, Normal through Nightmare to Abyss, the Auto Raid guard and the two Leave Raid clicks. It cannot check actual game rendering or timing.
+The scheduler test simulates four clients across three hourly cycles, including restarts and retries. The raid test requires AutoHotkey v2 and builds synthetic frames from the bundled label samples. It checks all three tabs, Normal through Nightmare to Abyss, the Auto Raid guard and the two Leave Raid clicks. It cannot check actual game rendering or timing. The Pixelmas test plays through a pretend event menu at three window sizes, with ignored clicks and an unknown difficulty.
 
 For a live check, start with one account in Infinite, set its raid and enable automatic checks. Watch the log for a Rush start or Resting, then verify the selected boss and Abyss in the game. At the next scheduled check, confirm the client leaves the raid and returns to waves before opening Boss Rush. Uncheck **Auto Boss Rush** to stop.
 
@@ -133,6 +153,7 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - `CloseBrowser` (default `true`): close the account's browser window after its game opens. Same as the switch.
 - `BossRush` (default `false`) enables automatic checks. `BossNext` holds UTC deadlines in ticks by account and by process ID plus start time. This preserves cooldowns across rejoins and manager restarts while the same client stays open. Each account entry also stores `BossRush` (`true`/`false`) to opt in or out of automatic Boss Rush and Raid checks.
 - `AutoFeed` (default `false`) is the Feed switch. Each account stores `Food` (hours, 0 = off) and `FoodType` (1-10, in Food Bag order).
+- `Pixelmas` (default `false`) is the Auto raid switch on the Pixelmas tab. Each account's own `Pixelmas` (default `true`) says whether it joins.
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
 
