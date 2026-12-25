@@ -55,7 +55,6 @@ try {
 
     foreach ($bad in $null, '', 'abc', 17, -1) { Assert-Equal (Get-FpsCap $bad) 0 "value '$bad' means no cap" }
     Assert-Equal (Get-FpsCap '30') 30 'text value'
-    Assert-Equal (Format-FpsCap 30) '30' 'list text'; Assert-Equal (Format-FpsCap $null) '-' 'list text without a cap'
 
     # A half-written file must not be saved back truncated.
     $a.Fps = 30; $half = $xml.Substring(0, $xml.Length - 20)

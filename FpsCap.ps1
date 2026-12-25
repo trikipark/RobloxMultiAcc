@@ -13,28 +13,27 @@ function Get-FpsCap($value) {
     if ($script:FpsChoices -contains $n) { $n } else { 0 }
 }
 
-function Format-FpsCap($value) { $n = Get-FpsCap $value; if ($n) { "$n" } else { '-' } }
-
-# The settings file, or $null if it is missing, has no cap in it, or a client is halfway through writing it.
-function Read-FpsFile {
+# The settings file, or $null if it is missing, has no such value in it, or a client is halfway through writing it.
+function Read-RobloxFile($pattern) {
     try {
         $text = [IO.File]::ReadAllText($script:FpsPath)
-        if ($text -match $script:FpsPattern -and $text.TrimEnd().EndsWith('</roblox>')) { return $text }
+        if ($text -match $pattern -and $text.TrimEnd().EndsWith('</roblox>')) { return $text }
     } catch { }
     return $null
 }
 
 function Read-FpsSetting {
-    $text = Read-FpsFile
+    $text = Read-RobloxFile $script:FpsPattern
     if ($text) { return [int][regex]::Match($text, $script:FpsPattern).Groups[2].Value }
     return $null
 }
 
-# Changes only the cap. The file is swapped in one step, so a client that is starting never reads a half-written one.
-function Write-FpsSetting($value) {
-    $text = Read-FpsFile
+# Changes only the value the pattern finds. The file is swapped in one step, so a client that is starting never reads a
+# half-written one.
+function Write-RobloxSetting($pattern, $value) {
+    $text = Read-RobloxFile $pattern
     if (-not $text) { return $false }
-    $new = [regex]::Replace($text, $script:FpsPattern, ('${1}' + [int]$value + '${3}'))
+    $new = [regex]::Replace($text, $pattern, ('${1}' + $value + '${3}'))
     if ($new -ceq $text) { return $true }
     $tmp = "$($script:FpsPath).manager.tmp"
     try {
@@ -46,6 +45,8 @@ function Write-FpsSetting($value) {
         return $false
     }
 }
+
+function Write-FpsSetting($value) { Write-RobloxSetting $script:FpsPattern ([int]$value) }
 
 function Test-AnyFpsCap { @($script:Accounts | Where-Object { Get-FpsCap $_.Fps }).Count -gt 0 }
 

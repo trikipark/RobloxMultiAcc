@@ -12,9 +12,10 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - **Auto Boss Rush (1h)** checks each selected account separately and starts a ready rush with AutoHotkey v2.
 - **Auto Feed** keeps each account on the food you choose, topping it up or replacing a different one.
 - **Max FPS** gives each account its own frame rate cap.
+- **Mute** starts the accounts you choose with Roblox's volume at 0.
 - **One-click updates**: checks GitHub `main` for new versions and shows an **Install new update** button in the title bar when an update is ready (preserves `config.json`).
 
-It does not inject into Roblox or change its program files (Max FPS edits one value in Roblox's settings file), and it does not touch Roblox's human-verification prompts.
+It does not inject into Roblox or change its program files (Max FPS and Mute each edit one value in Roblox's settings file), and it does not touch Roblox's human-verification prompts.
 
 ## Requirements
 - Windows 10 or 11 (PowerShell 5.1, built in)
@@ -96,6 +97,16 @@ Roblox keeps one frame rate setting for all clients, in `%LOCALAPPDATA%\Roblox\G
 - Accounts have to be launched from the manager. A Roblox window you open yourself during a launch can pick up that account's cap.
 - Changing **Maximum Frame Rate** in a client's own menu overrides the cap until that client restarts. While any account has a cap, the manager puts your saved setting back, so a change made there does not last.
 
+## Mute
+
+Select one or more accounts, right-click and pick **Mute** (or **Unmute**). You can also double-click an account and use **Mute the game**. The right-click menu says **Unmute** when everything you selected is already muted. Mute is used the next time that account launches, including auto-rejoins; a game that is already open does not change.
+
+It works like Max FPS: the manager holds Roblox's master volume at 0 while a muted account's client starts, then puts your own volume back.
+
+- To hear a muted account for now, raise the volume in its Roblox menu. A volume you set in any game becomes your own volume, used for the accounts with sound.
+- While any account is muted, setting the volume to 0 in a game does not last. Mute that account here instead.
+- Closing a muted game after the manager is closed can leave Roblox's saved volume at 0. Opening the manager puts it back.
+
 ## Updates
 The manager checks GitHub `main` on startup and every 5 minutes. When a newer commit is available, an **Install new update** button appears in the title bar to the left of the minimize icon. Clicking it downloads the latest version, preserves `config.json`, and restarts the manager.
 
@@ -108,6 +119,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BossSchedul
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Raids.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Food.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FpsCap.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mute.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdate.ps1
 ```
 
@@ -122,6 +134,7 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - `BossRush` (default `false`) enables automatic checks. `BossNext` holds UTC deadlines in ticks by account and by process ID plus start time. This preserves cooldowns across rejoins and manager restarts while the same client stays open. Each account entry also stores `BossRush` (`true`/`false`) to opt in or out of automatic Boss Rush and Raid checks.
 - `AutoFeed` (default `false`) is the Feed switch. Each account stores `Food` (hours, 0 = off) and `FoodType` (1-10, in Food Bag order).
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
+- Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
 
 ## Notes
 - Antivirus / SmartScreen may warn about an unsigned script; that is expected.
