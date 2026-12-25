@@ -279,6 +279,39 @@ PlayCloseButton(f) {
     return {key:"playClose", x:Round((minX+maxX)/2), y:Round((minY+maxY)/2), w:bw, h:bh}
 }
 
+; Is the pixel within tol of an RGB color? Flat interface colors stay exact at every window size.
+Near(f, x, y, rgb, tol := 40) {
+    x := Round(x), y := Round(y)
+    if x<0 || y<0 || x>=f.w || y>=f.h
+        return false
+    c := NumGet(f.data, 4*(y*f.w+x), "uint")
+    return Abs(((c>>16)&255)-((rgb>>16)&255)) <= tol && Abs(((c>>8)&255)-((rgb>>8)&255)) <= tol && Abs((c&255)-(rgb&255)) <= tol
+}
+
+; A panel's solid title banner, red or gold, centered at any height: its center x, top y and width.
+TitleBand(f, gold := false) {
+    Hit(x, y) {
+        c := NumGet(f.data, 4*(y*f.w+x), "uint")
+        r := (c>>16)&255, g := (c>>8)&255, b := c&255
+        return gold ? (r>190 && g>150 && b<110) : (r>150 && g<80 && b<100)
+    }
+    left := Floor(f.w*.37), right := Floor(f.w*.63), y := 0, rows := 0
+    loop Floor(f.h*.7) {
+        rows := Hit(left,y) && Hit(right,y) ? rows+1 : 0
+        if rows = 12 {
+            ; Measure just under the top edge, above the title's lettering.
+            top := y-11, row := top+3
+            while left > 0 && Hit(left-1,row)
+                left--
+            while right < f.w-1 && Hit(right+1,row)
+                right++
+            return {x:(left+right)/2, y:top, w:right-left+1}
+        }
+        y++
+    }
+    return false
+}
+
 MatchLine(rows, keys, x, y) {
     l := StrLen(rows[1]), r := 0, h := rows.Length
     for row in rows {

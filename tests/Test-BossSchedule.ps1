@@ -249,3 +249,41 @@ if (Get-BossTarget @($clients[2]) $now $false $true) { throw 'Fed a window witho
 foreach ($bad in 0, 6, -1, 'x', $null) { if (Get-FoodHours $bad) { throw "Accepted $bad hours" } }
 foreach ($bad in 0, 11, -1, 'x', $null) { if ((Get-FoodType $bad) -ne 1) { throw "Accepted food $bad" } }
 Write-Host 'Auto Feed scheduling checks passed'
+
+# Pixelmas: works with Boss Rush off, replaces the account's own raid, and never delays a Rush.
+$script:BossNext = @{}
+$script:RaidChecks = @{}
+$script:TestAccounts['Test1'] = @{ Raid = 2; BossRush = $true }                     # saved before Pixelmas existed: included
+$script:TestAccounts['Test2'] = @{ Raid = 1; BossRush = $true; Pixelmas = $false }
+if (Get-BossTarget $pair $now $false $false) { throw 'Pixelmas ran while switched off' }
+$p = Get-BossTarget $pair $now $false $false $true
+if ($p.Label -ne 'Test1' -or $p.Raid -ne 4) { throw 'Expected the Krampus raid with Boss Rush off' }
+Set-BossResult $p 50 $now
+if (Get-BossTarget $pair $now.AddMinutes(29) $false $false $true) { throw 'Rechecked too soon, or ran an excluded account' }
+if ((Get-BossTarget $pair $now.AddMinutes(30) $false $false $true).Raid -ne 4) { throw 'Missed the 30 minute check' }
+if ($script:BossNext.Count) { throw 'Pixelmas changed a Rush deadline' }
+Reset-PixelmasTimers
+if (!(Get-BossTarget $pair $now $false $false $true)) { throw 'Turning Pixelmas on did not check now' }
+foreach ($i in 1, 2) {
+    $r = Get-BossTarget $pair $now $true $false $true
+    if ($r.Raid -or $r.Label -ne "Test$i") { throw 'A due Rush must go first' }
+    Set-BossResult $r 0 $now
+}
+if (Get-BossTarget $pair $now.AddSeconds(29) $true $false $true) { throw 'Entered a raid right after a Rush started' }
+$p = Get-BossTarget $pair $now.AddSeconds(30) $true $false $true
+if ($p.Label -ne 'Test1' -or $p.Raid -ne 4) { throw 'Expected Krampus instead of Siege Golem' }
+Set-BossResult $p 50 $now.AddSeconds(30)
+$p = Get-BossTarget $pair $now.AddSeconds(30) $true $false $true
+if ($p.Label -ne 'Test2' -or $p.Raid -ne 1) { throw 'An excluded account lost its own raid' }
+if (Get-BossTarget @($clients[0]) $now.AddMinutes(64.5) $true $false $true) { throw 'Entered a raid just before a Rush' }
+if ((Get-BossTarget @($clients[0]) $now.AddMinutes(65) $true $false $true).Raid) { throw 'Pixelmas delayed a Rush' }
+if ((Get-BossTarget @($clients[2]) $now $false $false $true).Raid -ne 4) { throw 'Skipped a window without an account' }
+foreach ($case in @(@(50, 30), @(51, 30), @(52, 0.5), @(53, 5), @(54, 2), @(55, 2), @(56, 2), @(57, 2), @(58, 10), @(13, 2), @(15, 2))) {
+    $p = @{ Key = 'account/Test1'; ClientKey = 'client/1/1'; Label = 'Test1'; Raid = 4 }
+    $script:LastActivity['Test1'] = $idle
+    Set-BossResult $p $case[0] $now
+    $wait = ($script:RaidChecks['client/1/1/4'] - $now.Ticks) / [timespan]::TicksPerMinute
+    if ($wait -ne $case[1]) { throw "Code $($case[0]): waited $wait min, expected $($case[1])" }
+    if (($script:LastActivity['Test1'] -eq $idle) -ne ($case[0] -in 13, 15, 51, 52, 53, 58)) { throw "Code $($case[0]): wrong anti-AFK activity" }
+}
+Write-Host 'Pixelmas scheduling checks passed'

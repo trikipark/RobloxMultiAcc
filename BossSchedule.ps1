@@ -17,6 +17,10 @@ function Test-BossRushEnabled($account) {
     if ($null -eq $account.PSObject.Properties['BossRush'] -or $null -eq $account.BossRush) { return $true }
     return [bool]$account.BossRush
 }
+# Pixelmas is a limited event: Krampus on Blizzard, in place of each included account's own raid.
+$script:PixelmasRaid = 4
+$script:PixelmasState = @{}   # account name -> what its last check found, for the Pixelmas tab
+function Test-PixelmasEnabled($account) { if ($null -eq $account -or $null -eq $account.Pixelmas) { $true } else { [bool]$account.Pixelmas } }
 function Test-NewAccount($account) {
     if ($null -eq $account) { return $false }
     if ($account -is [hashtable]) {
@@ -65,7 +69,7 @@ function Sync-BossBinding($name, $client, $utc) {
     }
 }
 
-function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false) {
+function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false, $pixelmas = $false) {
     $raidTarget = $null
     $feedTarget = $null
     foreach ($client in ($clients | Sort-Object { Get-StartTime $_ })) {
@@ -75,7 +79,8 @@ function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false) {
         $rushOn = $rush -and (!$acct -or (Test-BossRushEnabled $acct))
         # Only a bound account has a food setting to follow.
         $hours = if ($feed -and $acct) { Get-FoodHours $acct.Food } else { 0 }
-        if (!$rushOn -and !$hours) { continue }
+        $pixelmasOn = $pixelmas -and (!$acct -or (Test-PixelmasEnabled $acct))
+        if (!$rushOn -and !$hours -and !$pixelmasOn) { continue }
         $clientKey = Get-BossClientKey $client
         if (!$name -and !$clientKey) { continue }
         $key = if ($name) { "account/$name" } else { $clientKey }
@@ -86,9 +91,17 @@ function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false) {
             $feedTarget.Feed = $hours
             $feedTarget.Food = Get-FoodType $acct.FoodType
         }
-        # Give all due Rush checks priority, then food. Only a bound account can start a raid.
-        if (!$rushOn -or $raidTarget -or !$name -or !$clientKey -or $script:BossNext["raid/$key"] -le $utc.AddSeconds(45).Ticks) { continue }
-        $raid = Get-RaidIndex $acct.Raid
+        # Give all due Rush checks priority, then food, then raids.
+        if ($raidTarget -or !$clientKey) { continue }
+        if ($pixelmasOn) {
+            # Works without Boss Rush. With it, do not enter a raid that a Rush is about to leave.
+            if ($rushOn -and [math]::Max([long]$script:BossNext[$key], [long]$script:BossNext[$clientKey]) -le $utc.AddSeconds(45).Ticks) { continue }
+            $raid = $script:PixelmasRaid
+        } else {
+            # Only a bound account has a raid of its own.
+            if (!$rushOn -or !$name -or $script:BossNext["raid/$key"] -le $utc.AddSeconds(45).Ticks) { continue }
+            $raid = Get-RaidIndex $acct.Raid
+        }
         if (!$raid -or $script:RaidChecks["$clientKey/$raid"] -gt $utc.Ticks) { continue }
         $target.Raid = $raid
         $raidTarget = $target
@@ -133,10 +146,39 @@ function Reset-FeedTimers {
     foreach ($key in @($script:BossNext.Keys)) { if ($key -like 'food/*') { $script:BossNext.Remove($key) } }
 }
 
+# Look at every client now instead of waiting for its next Pixelmas check.
+function Reset-PixelmasTimers {
+    foreach ($key in @($script:RaidChecks.Keys)) { if ($key -like "*/$($script:PixelmasRaid)") { $script:RaidChecks.Remove($key) } }
+    $script:PixelmasState.Clear()
+}
+
+# Exit codes are listed at the top of Pixelmas.ahk.
+function Set-PixelmasResult($target, $code, $utc) {
+    $minutes = 2
+    $result = switch ($code) {
+        50 { $minutes = 30; 'Krampus raid started on Blizzard' }
+        51 { $minutes = 30; 'Krampus raid already running' }
+        52 { $minutes = 0.5; 'waiting for Infinite waves' }
+        53 { $minutes = 5; 'no Pixelmas button visible' }
+        54 { 'could not open the Pixelmas menu' }
+        55 { 'Raid tab or Blizzard unverified, nothing started' }
+        56 { 'Play Solo clicked, raid unconfirmed' }
+        57 { 'could not leave the other raid' }
+        58 { $minutes = 10; 'in a raid it could not read, left running' }
+        { $_ -in 13,16,17 } { 'interrupted (window or mouse moved)' }
+        default { "worker error $code" }
+    }
+    $next = $utc.AddMinutes($minutes)
+    $script:RaidChecks["$($target.ClientKey)/$($target.Raid)"] = $next.Ticks
+    $script:PixelmasState[$target.Label] = @{ Code = $code; Text = $result; Next = $next }
+    Write-Log "Pixelmas ($($target.Label)): $result. Next check $($next.ToLocalTime().ToString('HH:mm:ss'))."
+}
+
 function Set-BossResult($target, $code, $utc) {
     # Codes where the worker stopped before clicking anything: Roblox saw no input, so the anti-AFK timer keeps running.
-    if ($target.Label -and $code -notin 11,13,14,15,16,17) { $script:LastActivity[$target.Label] = $utc.Ticks }
+    if ($target.Label -and $code -notin 11,13,14,15,16,17,51,52,53,58) { $script:LastActivity[$target.Label] = $utc.Ticks }
     if ($target.Feed) { Set-FeedResult $target $code $utc; return }
+    if ($target.Raid -eq $script:PixelmasRaid) { Set-PixelmasResult $target $code $utc; return }
     if ($target.Raid) {
         $retry = $utc.AddMinutes(1)
         $message = switch ($code) {
@@ -151,6 +193,7 @@ function Set-BossResult($target, $code, $utc) {
         Write-Log "Raid ($($target.Label), $($script:RaidChoices[$target.Raid])): $message. Rush deadline unchanged."
         return
     }
+    if ($target.Label -and $code -in 0,10) { $script:PixelmasState.Remove($target.Label) }   # its raid was left for the Rush
     $minutes = 2
     $result = switch ($code) {
         0  { $minutes = 65; 'Start Rush clicked, menu closed' }
@@ -174,7 +217,7 @@ function Set-BossResult($target, $code, $utc) {
     $script:BossNext[$target.Key] = $next.Ticks
     if ($target.Key -like 'account/*' -and $code -in 0,10) {
         $script:BossNext["raid/$($target.Key)"] = $next.Ticks
-        foreach ($i in 1..3) { $script:RaidChecks["$($target.ClientKey)/$i"] = $utc.AddSeconds(30).Ticks }
+        foreach ($i in 1..4) { $script:RaidChecks["$($target.ClientKey)/$i"] = $utc.AddSeconds(30).Ticks }
     } else {
         $script:BossNext.Remove("raid/$($target.Key)")
     }
@@ -209,14 +252,14 @@ function Sync-BossLayout($clients, $now) {
 function Update-BossSchedule($clients) {
     $rush = [bool]$script:chkBoss.Checked
     $feed = [bool]$script:chkFood.Checked
-    if ($Snapshot -or (!$rush -and !$feed) -or $script:Boss.Running -or $script:Boss.Recording) { return }
+    $pixelmas = [bool]$script:chkPixelmas.Checked
+    if ($Snapshot -or (!$rush -and !$feed -and !$pixelmas) -or $script:Boss.Running -or $script:Boss.Recording) { return }
     if (!(Sync-BossLayout $clients (Get-Date))) { return }
-    $target = Get-BossTarget $clients ([datetime]::UtcNow) $rush $feed
+    $target = Get-BossTarget $clients ([datetime]::UtcNow) $rush $feed $pixelmas
     if (!$target) { return }
     if (!(Test-Path $script:BossExe) -or !(Test-Path $script:BossWorker)) {
-        Write-Log 'Boss Rush and Auto Feed need AutoHotkey v2 (64-bit) and BossRush.ahk.'
-        $script:chkBoss.Checked = $false
-        $script:chkFood.Checked = $false
+        Write-Log 'Boss Rush, Pixelmas and Auto Feed need AutoHotkey v2 (64-bit) and BossRush.ahk.'
+        foreach ($c in $script:chkBoss, $script:chkFood, $script:chkPixelmas) { $c.Checked = $false }
         return
     }
     $script:Boss.Running = $true
@@ -235,9 +278,9 @@ function Update-BossSchedule($clients) {
             $cancel = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
             $argsText = '/ErrorStdOut "' + $script:BossWorker + '" ' + $target.Handle + ' ' + $eventName
             if ($needsFocus) { $argsText += ' focus' }
-            if ($target.Raid) { $argsText += " raid$($target.Raid)" }
+            if ($target.Raid) { $argsText += $(if ($target.Raid -eq $script:PixelmasRaid) { ' pixelmas' } else { " raid$($target.Raid)" }) }
             if ($target.Feed) { $argsText += " feed$($target.Food)x$($target.Feed)" }
-            $limit = if ($target.Feed) { 75 } else { 30 }   # five foods take a while
+            $limit = if ($target.Feed) { 75 } elseif ($target.Raid -eq $script:PixelmasRaid) { 75 } else { 30 }   # five foods, or leaving a raid and five menu steps, take a while
             $worker = Start-Process -FilePath $script:BossExe -ArgumentList $argsText -WindowStyle Hidden -PassThru
             $watch = [Diagnostics.Stopwatch]::StartNew()
             while (!$worker.HasExited -and !$script:Boss.Abort -and $watch.Elapsed.TotalSeconds -lt $limit) { Wait-Ui 50 }
@@ -247,9 +290,8 @@ function Update-BossSchedule($clients) {
         Set-BossResult $target $code ([datetime]::UtcNow)
         Save-Config
     } catch {
-        Write-Log "Boss Rush and Auto Feed paused: $($_.Exception.Message)"
-        $script:chkBoss.Checked = $false
-        $script:chkFood.Checked = $false
+        Write-Log "Boss Rush, Pixelmas and Auto Feed paused: $($_.Exception.Message)"
+        foreach ($c in $script:chkBoss, $script:chkFood, $script:chkPixelmas) { $c.Checked = $false }
     } finally {
         if ($worker) {
             if (!$worker.HasExited) {
