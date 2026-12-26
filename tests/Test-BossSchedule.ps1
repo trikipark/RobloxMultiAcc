@@ -319,3 +319,60 @@ $script:Cfg.MacrosPaused = $false
 Update-BossSchedule $one; Update-AfkSchedule $one
 if ($script:Looked -ne 'macro afk ') { throw "Did not resume: $script:Looked" }
 Write-Host 'Pause macros checks passed'
+
+# Manual timer parsing & scheduling (Boss Rush and Auto Feed)
+$validCases = @{
+    '0'      = 0
+    'due'    = 0
+    'NOW'    = 0
+    '45'     = 45
+    '1:30'   = 90
+    '2h'     = 120
+    '2h 15m' = 135
+    '30m'    = 30
+    '1440'   = 1440
+}
+foreach ($k in $validCases.Keys) {
+    $got = Parse-ManualMinutes $k
+    if ($got -ne $validCases[$k]) { throw "Parse-ManualMinutes '$k' expected $($validCases[$k]), got $got" }
+}
+foreach ($bad in '', '   ', 'abc', '-5', '1:75', '2000', '25:00', '99999999999999', '100000000000000000h') {
+    $got = Parse-ManualMinutes $bad
+    if ($null -ne $got) { throw "Parse-ManualMinutes '$bad' expected null, got $got" }
+}
+
+$script:BossNext = @{}
+$script:RaidChecks = @{}
+$script:Logs = @{}
+$script:Bindings = @{ Test1 = @{ Pid = 1 } }
+$script:Accounts = @(@{ Name = 'Test1'; BossRush = $true; Raid = 0; Food = 5; FoodType = 9; Pixelmas = $false })
+$ck = Get-BossClientKey $clients[0]
+
+$nextBr = Set-ManualBossTimer 'Test1' 'bossrush' 30 $now $one
+if ($script:BossNext['account/Test1'] -ne $nextBr.Ticks -or $script:BossNext['raid/account/Test1'] -ne $nextBr.Ticks -or $script:BossNext[$ck] -ne $nextBr.Ticks) {
+    throw 'Boss Rush manual timer did not set account, raid, and client keys'
+}
+if (Get-BossTarget $one $now $true $false $false) { throw 'Deferred Boss Rush still ran' }
+
+$null = Set-ManualBossTimer 'Test1' 'bossrush' 0 $now $one
+if ($script:BossNext.ContainsKey('account/Test1') -or $script:BossNext.ContainsKey('raid/account/Test1') -or $script:BossNext.ContainsKey($ck)) {
+    throw 'Boss Rush Due now did not clear all keys'
+}
+$tBr = Get-BossTarget $one $now $true $false $false
+if (!$tBr -or $tBr.Label -ne 'Test1' -or $tBr.Feed -or $tBr.Raid) { throw 'Boss Rush did not become due immediately' }
+
+# Defer Boss Rush again so Auto Feed manual timer can be tested in isolation
+$null = Set-ManualBossTimer 'Test1' 'bossrush' 60 $now $one
+$nextFd = Set-ManualBossTimer 'Test1' 'autofeed' 90 $now $one
+if ($script:BossNext['food/account/Test1'] -ne $nextFd.Ticks) { throw 'Auto Feed manual timer not stored' }
+if (Get-BossTarget $one $now $true $true $false) { throw 'Deferred Auto Feed still ran' }
+
+$null = Set-ManualBossTimer 'Test1' 'autofeed' 0 $now $one
+$tFd = Get-BossTarget $one $now $true $true $false
+if (!$tFd -or !$tFd.Feed -or $tFd.Label -ne 'Test1') { throw 'Auto Feed did not become due immediately' }
+if ($script:BossNext['account/Test1'] -le $now.Ticks) { throw 'Auto Feed Due now disturbed Boss Rush deadline' }
+
+# Confirm automatic tracking resumes normally after a manual edit
+Set-FeedResult $tFd 2240 $now
+if ($script:BossNext['food/account/Test1'] -ne $now.AddMinutes(240).Ticks) { throw 'Auto Feed auto-tracking did not update timer' }
+Write-Host 'Manual timer checks passed'

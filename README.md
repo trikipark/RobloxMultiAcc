@@ -79,7 +79,7 @@ The log is color-coded (green for successes, red for errors, amber for waits/ret
 
 ### Optional raids after Boss Rush
 
-Double-click each account, enable **Include in Auto Boss Rush (1h)**, and set **After Boss Rush** to Infinite (default), Arsenal Horror, Siege Golem or Twin Devils. Save each choice. Launch through the manager so each window is linked to its account. Leave **Auto 1h** enabled.
+Double-click each account, enable **Include in Auto Boss Rush (1h)**, and set **After Boss Rush** to Infinite (default), Arsenal Horror, Siege Golem or Owl Empress. Save each choice. Launch through the manager so each window is linked to its account. Leave **Auto 1h** enabled.
 
 After a Rush start or Resting result, the manager checks for waves after 30 seconds. It opens Play > Raids > View Bosses, selects the account's tab, advances right up to twice and requires Abyss and Auto Raid ON before clicking Play Solo. The game handles repeat runs. If the boss or difficulty cannot be verified, it retries without changing the Rush deadline. A raid already in progress is left running until the next Rush check. Changing the selection takes effect on the next raid entry.
 

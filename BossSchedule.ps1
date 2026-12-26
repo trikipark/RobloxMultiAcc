@@ -1,6 +1,6 @@
 # One foreground client at a time. Named accounts keep their deadline across rejoins.
 $script:BossNext = @{}
-$script:RaidChoices = @('Infinite', 'Arsenal Horror', 'Siege Golem', 'Twin Devils')
+$script:RaidChoices = @('Infinite', 'Arsenal Horror', 'Siege Golem', 'Owl Empress')
 $script:RaidChecks = @{}
 $script:LastActivity = @{}   # account name -> UTC ticks of last macro/user activity (for 15m anti-AFK)
 $script:AfkRetryAt = @{}     # account name -> UTC ticks to retry anti-AFK after a transient skip
@@ -150,6 +150,71 @@ function Reset-FeedTimers {
 function Reset-PixelmasTimers {
     foreach ($key in @($script:RaidChecks.Keys)) { if ($key -like "*/$($script:PixelmasRaid)") { $script:RaidChecks.Remove($key) } }
     $script:PixelmasState.Clear()
+}
+
+# Parses manual timer input into whole minutes (0..1440), or $null if invalid.
+# Accepts: 0 / due / now, plain minutes (45), h:mm (2:30), or Xh Ym (2h 30m, 2h, 30m).
+function Parse-ManualMinutes([string]$text) {
+    $t = "$text".Trim()
+    if (-not $t) { return $null }
+    if ($t -imatch '^(0|due|now)$') { return 0 }
+    if ($t -match '^\d+$') {
+        $n = 0L
+        if ([long]::TryParse($t, [ref]$n) -and $n -ge 0 -and $n -le 1440) { return [int]$n }
+        return $null
+    }
+    if ($t -match '^(\d{1,2}):(\d{1,2})$') {
+        $h = [int]$Matches[1]; $m = [int]$Matches[2]
+        if ($m -ge 60) { return $null }
+        $tot = $h * 60 + $m
+        if ($tot -le 1440) { return [int]$tot }
+        return $null
+    }
+    if ($t -imatch '^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?$' -and ($Matches[1] -or $Matches[2])) {
+        $h = 0L; $m = 0L
+        if ($Matches[1]) { if (-not [long]::TryParse($Matches[1], [ref]$h)) { return $null } }
+        if ($Matches[2]) { if (-not [long]::TryParse($Matches[2], [ref]$m)) { return $null } }
+        if ($h -gt 24 -or $m -gt 1440) { return $null }
+        $tot = $h * 60 + $m
+        if ($tot -ge 0 -and $tot -le 1440) { return [int]$tot }
+        return $null
+    }
+    return $null
+}
+
+# Sets or clears the next scheduled Boss Rush or Auto Feed timer for an account.
+# Returns the new UTC [datetime], or $null when set to Due now (0 minutes).
+function Set-ManualBossTimer([string]$name, [string]$kind, [int]$minutes, [datetime]$utc, $procs = $null) {
+    $clientKey = $null
+    if ($script:Bindings -and $script:Bindings.ContainsKey($name)) {
+        $bPid = [int]$script:Bindings[$name].Pid
+        $pr = if ($null -ne $procs) {
+            @($procs) | Where-Object { $_ -and [int]$_.Id -eq $bPid } | Select-Object -First 1
+        } else {
+            Get-Process -Id $bPid -ErrorAction SilentlyContinue
+        }
+        if ($pr) { $clientKey = Get-BossClientKey $pr }
+    }
+    if ($kind -eq 'bossrush') {
+        if ($minutes -le 0) {
+            $script:BossNext.Remove("account/$name")
+            $script:BossNext.Remove("raid/account/$name")
+            if ($clientKey) { $script:BossNext.Remove($clientKey) }
+            return $null
+        }
+        $next = $utc.AddMinutes($minutes)
+        $script:BossNext["account/$name"] = $next.Ticks
+        $script:BossNext["raid/account/$name"] = $next.Ticks
+        if ($clientKey) { $script:BossNext[$clientKey] = $next.Ticks }
+        return $next
+    }
+    if ($minutes -le 0) {
+        $script:BossNext.Remove("food/account/$name")
+        return $null
+    }
+    $next = $utc.AddMinutes($minutes)
+    $script:BossNext["food/account/$name"] = $next.Ticks
+    return $next
 }
 
 # Exit codes are listed at the top of Pixelmas.ahk.
