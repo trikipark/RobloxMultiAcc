@@ -18,6 +18,19 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing, PresentationCore, P
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
+$script:ConfigLinkProblem = $null
+$cfgLink = Join-Path $PSScriptRoot 'config.path.json'   # optional: {"Path": "..."} makes this copy use another copy's config.json
+if (Test-Path -LiteralPath $cfgLink) {
+    try {
+        $lp = (Get-Content -LiteralPath $cfgLink -Raw -Encoding UTF8 | ConvertFrom-Json).Path
+        if ($lp) {
+            $script:ConfigPath = if ([IO.Path]::IsPathRooted($lp)) { $lp } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $lp)) }
+            if (-not (Test-Path -LiteralPath $script:ConfigPath)) { $script:ConfigLinkProblem = "Warning: config.path.json points to $($script:ConfigPath), which was not found. Check the path: starting with no accounts." }
+        } else { throw 'it has no Path' }
+    } catch {
+        $script:ConfigLinkProblem = "config.path.json could not be used, so this copy has its own config.json. In the path, write \\ or / instead of a single \. ($($_.Exception.Message))"
+    }
+}
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
                        RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
@@ -46,7 +59,7 @@ $script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; La
 $script:InTick     = $false
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
-$script:Bindings   = @{}   # account name -> @{ Pid; At }
+$script:Bindings   = @{}   # account name -> @{ Pid; At; Key }
 $script:Pending    = New-Object System.Collections.ArrayList   # @{ Name; Time; Hinted } launches waiting for a client
 $script:StoppedLaunches = New-Object System.Collections.ArrayList   # Pending entries + HoldUntil: stopped before their game opened, so it may still show up
 $script:Strays     = @{}   # pids of games that belong to a stopped or timed-out launch; no account may claim them
@@ -368,6 +381,7 @@ function Import-Config {
                                               Fps = Get-FpsCap $a.Fps; Mute = [bool]$a.Mute })
             }
         }
+        if (-not $script:IsSnapshot) { Restore-ClientLinks $j.ClientLinks @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue) }
     } catch {
         # Keep the damaged file: the next save would otherwise replace every account with an empty list.
         $keep = Join-Path $PSScriptRoot ('config.damaged-{0:yyyyMMdd-HHmmss}.json' -f (Get-Date))
@@ -383,7 +397,7 @@ function Save-Config {
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
             BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; Pixelmas = [bool]$script:chkPixelmas.Checked; ActiveMacro = [string]$script:Cfg.ActiveMacro; MacrosPaused = [bool]$script:Cfg.MacrosPaused; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
-            FpsOriginal = $script:FpsOriginal; VolumeOriginal = $script:VolumeOriginal
+            FpsOriginal = $script:FpsOriginal; VolumeOriginal = $script:VolumeOriginal; ClientLinks = (Get-ClientLinks)
             Accounts = @($script:Accounts) }
     $tmp = "$($script:ConfigPath).tmp"
     try {
@@ -612,13 +626,15 @@ function Invoke-StopAll {
     $script:Bindings.Clear()
     $procs | Stop-Process -Force -ErrorAction SilentlyContinue
     Write-Log $(if ($procs.Count) { 'Closed all Roblox clients.' } else { 'Cancelled all waiting launches and rejoins.' })
+    Update-AccountList
+    Update-Telemetry @()
 }
 
 # Launching needs the multi-instance lock; without it the 2nd client refuses to start.
 function Assert-Lock($interactive) {
     if ($script:Mutex) { return $true }
     if (Enable-Lock) { Write-Log 'Multi-instance lock acquired.'; Update-LockUi; return $true }
-    $msg = 'Roblox is already running and holds the lock, so extra clients cannot start. Close all Roblox windows (the Multi-instance button at the top offers to do it), then launch again.'
+    $msg = 'Roblox is already running and holds the lock, so extra clients cannot start. Close all Roblox windows (the Multi-instance button at the bottom left offers to do it), then launch again.'
     Write-Log $msg
     if ($interactive) { [System.Windows.Forms.MessageBox]::Show($msg, 'Multi Roblox') | Out-Null }
     return $false
@@ -638,7 +654,7 @@ function Start-AllAccounts($interactive) {
     foreach ($a in $script:Accounts) {
         if (-not $script:Bindings.ContainsKey($a.Name)) { $script:Tries[$a.Name] = 0; if (Add-ToQueue $a ([int]$a.Delay)) { $i++ } }
     }
-    if ($i) { Write-Log "Queued $i account(s). Checking startup before launching the next account." }
+    if ($i) { Write-Log "Queued $i account(s). Checking startup before launching the next account."; Update-AccountList; Update-Telemetry }
 }
 
 # ---------------------------------------------------------------- disconnect detection (reads Roblox's own log files)
@@ -1556,7 +1572,7 @@ public static class Skin {
             if (hoverIdx >= 0) { int prev = hoverIdx; hoverIdx = -1; redrawRow(prev); }
         };
         lv.DrawColumnHeader += delegate(object s, DrawListViewColumnHeaderEventArgs e) {
-            e.Graphics.FillRectangle(new SolidBrush(headBack), e.Bounds);
+            using (SolidBrush hb = new SolidBrush(headBack)) e.Graphics.FillRectangle(hb, e.Bounds);
         };
         lv.DrawItem += delegate { };
         lv.DrawSubItem += delegate(object s, DrawListViewSubItemEventArgs e) {
@@ -3479,6 +3495,7 @@ public class MacroRowEntry {
     public Control Col2;
     public Control Col3;
     public Control TimerLabel;
+    public Control EditBtn;
 }
 
 public class MacroTableLayout {
@@ -3547,7 +3564,12 @@ public class MacroTableLayout {
                 SetLocIfChanged(rc.Col2, c2 - 8, 6);
                 if (TextCol3) SetBoundsIfChanged(rc.Col3, c3, 0, Math.Max(10, w3 - 8), 38);
                 else SetLocIfChanged(rc.Col3, c3 - 8, 6);
-                SetBoundsIfChanged(rc.TimerLabel, c4, 0, w4, 38);
+                if (rc.EditBtn != null && !rc.EditBtn.IsDisposed) {
+                    SetBoundsIfChanged(rc.EditBtn, c4 + w4 - 26, 6, 26, 26);
+                    SetBoundsIfChanged(rc.TimerLabel, c4, 0, Math.Max(10, w4 - 32), 38);
+                } else {
+                    SetBoundsIfChanged(rc.TimerLabel, c4, 0, w4, 38);
+                }
                 rc.Row.ResumeLayout(false);
             }
             RowsHost.ResumeLayout(false);
@@ -4689,8 +4711,6 @@ function Show-AccountDialog($acct) {
             $e.Graphics.DrawRectangle($pen, 0, 0, ($s.Width - 1), ($s.Height - 1))
             $pen.Dispose()
         }
-        $sep = New-Object System.Drawing.Pen (RGB '#1c1c1c')
-        $sep.Dispose()
     })
 
     $divTabs = New-Object System.Windows.Forms.Panel
@@ -4809,11 +4829,12 @@ function Show-AccountDialog($acct) {
     $txtName.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'e.g. Alvax09') })
     $txtGame.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'Place ID or private-server link') })
 
-    # Preserve existing per-account macro settings (BossRush, Raid, Food, FoodType) when saving.
+    # Preserve existing per-account macro settings (BossRush, Raid, Food, FoodType, Pixelmas) when saving.
     $keepBossRush = if ($acct) { Test-BossRushEnabled $acct } else { $true }
     $keepRaid     = if ($acct) { Get-RaidIndex $acct.Raid } else { 0 }
     $keepFood     = if ($acct) { Get-FoodHours $acct.Food } else { 0 }
     $keepFoodType = if ($acct) { Get-FoodType $acct.FoodType } else { 1 }
+    $keepPixelmas = if ($acct) { Test-PixelmasEnabled $acct } else { $true }
 
     # handlers must NOT use GetNewClosure(): that gives them a private $script: scope and the result would be lost
     $script:dlgResult = $null
@@ -4822,7 +4843,7 @@ function Show-AccountDialog($acct) {
         PickBrowser = $pickBrowser; PickProfile = $pickProfile; PickFps = $pickFps
         Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @()
         Game = $txtGame; Rejoin = $chk; NewAccount = $chkNewAcc; Delay = $txtDelay; Fps = $fps; Mute = $chkMute
-        KeepBossRush = $keepBossRush; KeepRaid = $keepRaid; KeepFood = $keepFood; KeepFoodType = $keepFoodType
+        KeepBossRush = $keepBossRush; KeepRaid = $keepRaid; KeepFood = $keepFood; KeepFoodType = $keepFoodType; KeepPixelmas = $keepPixelmas
         Editing = if ($isEdit) { $acct } else { $null }
     }
     if ($acct) {
@@ -4869,7 +4890,7 @@ function Show-AccountDialog($acct) {
             Rejoin = [bool]$d.Rejoin.Checked; NewAccount = [bool]$d.NewAccount.Checked
             Delay = [math]::Min(3600, [int]($d.Delay.Text -replace '\D', ''))
             Fps = $script:FpsChoices[$d.Fps.SelectedIndex]; Mute = [bool]$d.Mute.Checked
-            BossRush = [bool]$d.KeepBossRush; Raid = [int]$d.KeepRaid; Food = [int]$d.KeepFood; FoodType = [int]$d.KeepFoodType
+            BossRush = [bool]$d.KeepBossRush; Raid = [int]$d.KeepRaid; Food = [int]$d.KeepFood; FoodType = [int]$d.KeepFoodType; Pixelmas = [bool]$d.KeepPixelmas
         }
         $d.Form.DialogResult = 'OK'
     })
@@ -4971,14 +4992,173 @@ function Show-AccountDialog($acct) {
         if ($script:SnapModalTimer) { $script:SnapModalTimer.Start() }
     })
     $script:SnapModalTimer = $snapModalTimer
+    $script:EditHoldUntil = (Get-Date).AddMinutes(2)
     try {
         $shade.Show($script:form)
         if ($f.ShowDialog($shade) -eq 'OK') { return $script:dlgResult }
         return $null
     } finally {
+        $script:EditHoldUntil = [datetime]::MinValue
         if ($snapModalTimer) { $snapModalTimer.Stop(); $snapModalTimer.Dispose(); $script:SnapModalTimer = $null }
         $dlgTimer.Stop(); $dlgTimer.Dispose()
         $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate()
+    }
+}
+
+function Show-TimerDialog([string]$acctName, [string]$kind) {
+    $isBoss = ($kind -eq 'bossrush')
+    $key = if ($isBoss) { "account/$acctName" } else { "food/account/$acctName" }
+    $utcNow = [datetime]::UtcNow
+    $ticks = $script:BossNext[$key]
+    $curMins = if ($ticks -gt $utcNow.Ticks) { [int][math]::Ceiling([timespan]::FromTicks($ticks - $utcNow.Ticks).TotalMinutes) } else { 0 }
+
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = $acctName
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.KeyPreview = $true
+    $f.ClientSize = New-Object System.Drawing.Size(360, 216); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:F.Reg12
+    Enable-DoubleBuffer $f
+    $script:timerDlgDwmBorder = $false
+    $f.Add_HandleCreated({ param($s, $e)
+        try {
+            $round = 2; $r1 = [DarkTitle]::DwmSetWindowAttribute($s.Handle, 33, [ref]$round, 4)
+            $bcol = 0x00242424; $r2 = [DarkTitle]::DwmSetWindowAttribute($s.Handle, 34, [ref]$bcol, 4)
+            $script:timerDlgDwmBorder = ($r1 -eq 0 -and $r2 -eq 0)
+        } catch { $script:timerDlgDwmBorder = $false }
+    })
+    $f.Add_Paint({ param($s, $e)
+        if (-not $script:timerDlgDwmBorder) {
+            $pen = New-Object System.Drawing.Pen (RGB '#242424')
+            $e.Graphics.DrawRectangle($pen, 0, 0, ($s.Width - 1), ($s.Height - 1))
+            $pen.Dispose()
+        }
+    })
+
+    $divFoot = New-Object System.Windows.Forms.Panel
+    $divFoot.Location = New-Object System.Drawing.Point(0, 161); $divFoot.Size = New-Object System.Drawing.Size(360, 1); $divFoot.BackColor = RGB '#1c1c1c'
+    $f.Controls.Add($divFoot)
+
+    $titleLbl = New-At (New-Label $f.Text $false) 20 16
+    $titleLbl.Font = $script:F.Semi14; $titleLbl.UseMnemonic = $false
+    $titleLbl.MaximumSize = New-Object System.Drawing.Size(292, 24); $titleLbl.AutoEllipsis = $true
+    $titleLbl.Margin = New-Object System.Windows.Forms.Padding(0)
+    $f.Controls.Add($titleLbl)
+
+    $x = New-Object SmoothIconButton
+    $x.IconData = $script:Icons['cancel'][0]; $x.IconFilled = $false; $x.IconSize = 14
+    $x.ForeColor = RGB '#a8a8a8'; $x.AccessibleName = 'Close'; $x.DialogResult = 'Cancel'
+    $x.Location = New-Object System.Drawing.Point(316, 14); $x.Size = New-Object System.Drawing.Size(24, 24)
+    $f.Controls.Add($x)
+
+    $lblPrompt = New-At (New-Label $(if ($isBoss) { 'Time until next run' } else { 'Time until next feed' }) $true) 20 52
+    $lblPrompt.Font = $script:F.Reg12; $lblPrompt.ForeColor = $script:C.Muted; $lblPrompt.Margin = New-Object System.Windows.Forms.Padding(0)
+    $f.Controls.Add($lblPrompt)
+
+    $txtTime = New-Object System.Windows.Forms.TextBox; $txtTime.BorderStyle = 'None'
+    $boxTime = New-InputBox $txtTime 74; $boxTime.Left = 20; $boxTime.Width = 320; $boxTime.Height = 34
+    $txtTime.Font = $script:F.Semi12; $txtTime.Width = 296; $txtTime.Top = 9
+    $txtTime.Text = [string]$curMins
+    $f.Controls.Add($boxTime)
+
+    $presets = if ($isBoss) {
+        @(@('Due now', '0'), @('15m', '15'), @('30m', '30'), @('1h', '60'))
+    } else {
+        @(@('Due now', '0'), @('1h', '60'), @('3h', '180'), @('5h', '300'))
+    }
+    $px = 20
+    foreach ($pr in $presets) {
+        $pb = New-GhostBtn $pr[0] $null $false $false
+        $pb.Height = 24; $pb.Margin = New-Object System.Windows.Forms.Padding(0)
+        $pb.Location = New-Object System.Drawing.Point($px, 118)
+        $pb.Tag = $pr[1]
+        $pb.FitWidth()
+        $pb.Add_Click({ param($s, $e)
+            $script:timerDlg.Input.Text = [string]$s.Tag
+            $script:timerDlg.Input.Focus()
+            $script:timerDlg.Input.SelectionStart = $script:timerDlg.Input.Text.Length
+        })
+        $f.Controls.Add($pb)
+        $px += $pb.Width + 6
+    }
+
+    $cancel = New-Object SmoothTextButton
+    $cancel.Text = 'Dismiss'; $cancel.Font = $script:F.Semi12; $cancel.AutoSize = $false
+    $cancel.Size = New-Object System.Drawing.Size(78, 30)
+    $cancel.Location = New-Object System.Drawing.Point(186, 173); $cancel.DialogResult = 'Cancel'
+    $cancel.BackColor = $script:C.Btn; $cancel.ForeColor = $script:C.Fg
+    $cancel.BorderColor = $script:C.Line; $cancel.HoverBorderColor = (RGB '#3a3e48'); $cancel.CornerRadius = 6
+
+    $ok = New-Object SmoothTextButton
+    $ok.Text = 'Save'; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
+    $ok.Size = New-Object System.Drawing.Size(68, 30)
+    $ok.Location = New-Object System.Drawing.Point(272, 173)
+    $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::Black
+    $ok.CornerRadius = 6
+    $f.Controls.AddRange(@($cancel, $ok))
+    $f.AcceptButton = $ok; $f.CancelButton = $cancel
+
+    $script:timerDlgResult = $null
+    $script:timerDlg = @{ Form = $f; Input = $txtTime }
+
+    $ok.Add_Click({
+        $d = $script:timerDlg
+        $m = Parse-ManualMinutes $d.Input.Text
+        if ($null -eq $m) {
+            [System.Windows.Forms.MessageBox]::Show('Enter minutes (45), h:mm (2:30), 2h 30m, or 0 for Due now (max 24h).', 'Multi Roblox') | Out-Null
+            $d.Input.Focus(); $d.Input.SelectAll()
+            return
+        }
+        $script:timerDlgResult = [int]$m
+        $d.Form.DialogResult = 'OK'
+    })
+
+    $shade = New-Object System.Windows.Forms.Form
+    $shade.FormBorderStyle = 'None'; $shade.StartPosition = 'Manual'; $shade.ShowInTaskbar = $false
+    $shade.BackColor = $script:C.Backdrop; $shade.Opacity = 0.72
+    $shade.Bounds = $script:form.RectangleToScreen($script:form.ClientRectangle)
+    $shade.Add_Click({ $script:timerDlg.Form.DialogResult = 'Cancel' })
+    $script:timerDlg.Shade = $shade
+
+    $area = [System.Windows.Forms.Screen]::FromControl($script:form).WorkingArea
+    $left = $shade.Left + [int](($shade.Width - $f.Width) / 2); $top = $shade.Top + [int](($shade.Height - $f.Height) / 2)
+    $f.Location = New-Object System.Drawing.Point(
+        [math]::Max($area.Left, [math]::Min($left, $area.Right - $f.Width)),
+        [math]::Max($area.Top,  [math]::Min($top,  $area.Bottom - $f.Height))
+    )
+
+    $f.Add_Shown({
+        [void][Popup]::EnableWindow($script:timerDlg.Shade.Handle, $true)
+        $script:timerDlg.Input.Focus()
+        $script:timerDlg.Input.SelectAll()
+    })
+
+    $script:EditHoldUntil = (Get-Date).AddMinutes(2)
+    try {
+        $shade.Show($script:form)
+        if ($f.ShowDialog($shade) -eq 'OK') { return $script:timerDlgResult }
+        return $null
+    } finally {
+        $script:EditHoldUntil = [datetime]::MinValue
+        $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate()
+    }
+}
+
+function Invoke-EditMacroTimer([string]$acctName, [string]$kind) {
+    $a = Find-Account $acctName
+    if (-not $a) { return }
+    if ($kind -eq 'bossrush' -and -not (Test-BossRushEnabled $a)) { return }
+    if ($kind -eq 'autofeed' -and (Get-FoodHours $a.Food) -le 0) { return }
+    $mins = Show-TimerDialog $acctName $kind
+    if ($null -eq $mins) { return }
+    $next = Set-ManualBossTimer $acctName $kind ([int]$mins) ([datetime]::UtcNow)
+    Save-Config
+    Update-BossTimers
+    Set-BossUi
+    $label = if ($kind -eq 'bossrush') { 'Boss Rush' } else { 'Auto Feed' }
+    $what = if ($kind -eq 'bossrush') { 'next run' } else { 'next feed' }
+    if ($null -eq $next) {
+        Write-Log "$label ($acctName): $what set manually to Due now.$(if (-not $script:Bindings.ContainsKey($acctName)) { ' It starts once this account is launched from the manager.' })"
+    } else {
+        Write-Log "$label ($acctName): $what set manually to $($next.ToLocalTime().ToString('HH:mm:ss')) (in ${mins}m)."
     }
 }
 
@@ -4989,7 +5169,7 @@ function Wait-Ui($ms) {   # sleeps while keeping the window responsive
 }
 
 function Set-BossUi {
-    if ($script:Cfg.MacrosPaused) { $script:lblBoss.Text = 'All macros are paused. Click Resume macros at the top to continue.'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
+    if ($script:Cfg.MacrosPaused) { $script:lblBoss.Text = 'All macros are paused. Click the Resume icon at the top right to continue.'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
     if ($script:Boss.Running) { $script:lblBoss.Text = 'Running Boss Rush / raid / food checks...'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
     if ($script:chkBoss.Checked) {
         $enabledCount = @($script:Accounts | Where-Object { Test-BossRushEnabled $_ }).Count
@@ -5092,7 +5272,7 @@ function Update-Tick {
                 }
                 if (($now - $pend.StableSince).TotalSeconds -lt $pend.CheckSeconds) { continue }
             }
-            $script:Bindings[$pend.Name] = @{ Pid = $cand.Id; At = $now }
+            $script:Bindings[$pend.Name] = @{ Pid = $cand.Id; At = $now; Key = (Get-BossClientKey $cand) }
             # Advance a normal batch on the next tick. Keep the last client's
             # loading time before Boss Rush and the longer installer handoff.
             $gap = if ($script:Queue.Count -and !$pend.SawInstaller -and !$pend.Replaced) { 2 } else { 10 }
@@ -5102,6 +5282,7 @@ function Update-Tick {
             Write-Log "'$($pend.Name)' is running (PID $($cand.Id))."
             $script:LastActivity[$pend.Name] = ([datetime]::UtcNow).Ticks
             Sync-BossBinding $pend.Name $cand ([datetime]::UtcNow)
+            Save-Config   # keeps the link between account and game, even if the manager does not get to close normally
         } else {
             if ($pend.StableSince) {
                 Write-Log "'$($pend.Name)': first window disappeared. Waiting for a replacement."
@@ -5117,7 +5298,7 @@ function Update-Tick {
                     Write-Log "'$($pend.Name)': no stable Roblox window after 2 minutes."
                     # The next try opens its own browser window, so do not let the old ones pile up.
                     if ((Add-Rejoin $pend.Name $now) -and $script:chkClose.Checked -and $pend.Hwnd) { [void]$script:CloseQueue.Add(@{ Name = $pend.Name; Hwnd = $pend.Hwnd; At = $now }) }
-                } else { Write-Log "'$($pend.Name)': no stable Roblox window after 2 minutes. Check the browser, then select this account and click Launch." }
+                } else { Write-Log "'$($pend.Name)': no stable Roblox window after 2 minutes. Check the browser, then launch this account again." }
                 continue
             }
             # the game page sometimes loads without starting Roblox; refreshing the same link fixes it
@@ -5346,6 +5527,13 @@ function Update-BossTimers {
             }
         }
         if ($lbl.Text -cne $txt) { $lbl.Text = $txt }
+        if ($script:AplSubTab -in 'bossrush', 'autofeed' -and $row.EditBtn -and -not $row.EditBtn.IsDisposed) {
+            $editable = if ($script:AplSubTab -eq 'bossrush') { [bool](Test-BossRushEnabled $a) } else { (Get-FoodHours $a.Food) -gt 0 }
+            $row.EditBtn.Enabled = $editable
+            $tip = if (-not $editable) { '' } elseif ($script:AplSubTab -eq 'bossrush') { 'Edit next run time' } else { 'Edit next feed time' }
+            $row.EditBtn.AccessibleName = if ($tip) { $tip } else { 'Timer disabled' }
+            if ($script:Tips) { $script:Tips.SetToolTip($row.EditBtn, $tip) }
+        }
     }
 }
 
@@ -5445,7 +5633,7 @@ function Set-ActiveMacro($key) {
     Update-BossTimers
 }
 
-# The button in the title bar. It stops a running worker at once and holds every macro until it is clicked again.
+# The icon button in the top-right titlebar. It stops a running worker at once and holds every macro until it is clicked again.
 # Timers keep counting, and launching and auto-rejoin are not macros, so they carry on.
 function Set-MacrosPaused([bool]$paused) {
     $script:Cfg.MacrosPaused = $paused
@@ -5463,10 +5651,12 @@ function Update-PauseUi {
     $paused = [bool]$script:Cfg.MacrosPaused
     $icon = $script:Icons[$(if ($paused) { 'launch' } else { 'pause' })]
     $b.IconData = $icon[0]; $b.IconFilled = [bool]$icon[1]; $b.IconStroke = [single]$icon[2]
-    $b.IsPrimary = $paused   # stands out while everything is on hold
-    $b.Text = if ($paused) { 'Resume macros' } else { 'Pause macros' }
+    $b.IsPrimary = $false
+    $b.Text = ''
+    $tip = if ($paused) { 'Unpause all macros' } else { 'Pause all macros' }
+    $b.AccessibleName = $tip
     $b.FitWidth(); $b.Invalidate()
-    $script:Tips.SetToolTip($b, $(if ($paused) { 'Let the macros use the mouse again' } else { 'Stop every macro now and leave the mouse to you' }))
+    $script:Tips.SetToolTip($b, $tip)
 }
 
 function Set-ActivePage($pageId) {
@@ -5537,7 +5727,6 @@ function Set-AplSubTab($tab) {
     $script:chkBoss.Visible = ($tab -eq 'bossrush')
     $script:chkFood.Visible = ($tab -eq 'autofeed')
     $script:chkPixelmas.Visible = ($tab -eq 'pixelmas')
-    $script:pixelmasHint.Visible = ($tab -eq 'pixelmas')
     Rebuild-MacroRows $true
     Update-BossTimers
 }
@@ -5592,6 +5781,24 @@ function Rebuild-MacroRows([bool]$force) {
         $lblTimer.BackColor = $script:C.Bg; $lblTimer.TextAlign = 'MiddleRight'
         $lblTimer.Text = [string][char]0x2014
 
+        $timerEditKind = if ($isBoss) { 'bossrush' } elseif (-not $isPixelmas) { 'autofeed' } else { $null }
+        $btnEdit = $null
+        if ($timerEditKind) {
+            $editTag = @{ Name = $a.Name; Kind = $timerEditKind }
+            $row.Tag = $editTag
+            $lblName.Tag = $editTag
+            $lblTimer.Tag = $editTag
+            $dblHandler = { param($s, $e) if ($s.Tag) { Invoke-EditMacroTimer ([string]$s.Tag.Name) ([string]$s.Tag.Kind) } }
+            $row.Add_DoubleClick($dblHandler)
+            $lblName.Add_DoubleClick($dblHandler)
+            $lblTimer.Add_DoubleClick($dblHandler)
+
+            $btnEdit = New-GhostBtn '' 'edit' $false $false
+            $btnEdit.IconSize = 14; $btnEdit.TabStop = $false; $btnEdit.Margin = New-Object System.Windows.Forms.Padding(0)
+            $btnEdit.Tag = $editTag
+            $btnEdit.Add_Click({ param($s, $e) Invoke-EditMacroTimer ([string]$s.Tag.Name) ([string]$s.Tag.Kind) })
+        }
+
         if ($isBoss) {
             $enabled = Test-BossRushEnabled $a
             $btnInc = New-Object StateToggleButton
@@ -5608,6 +5815,7 @@ function Rebuild-MacroRows([bool]$force) {
                 }
             } $false
             $btnRaid.Enabled = $enabled
+            $btnEdit.Enabled = $enabled
             Update-Choice $btnRaid
             $btnRaid.Add_Click({ param($s, $e) Show-DarkMenu $s $s.Tag.Items ([int]$s.Tag.Index) })
 
@@ -5623,11 +5831,11 @@ function Rebuild-MacroRows([bool]$force) {
                 $script:MacroListSignature = ''
             })
 
-            $row.Controls.AddRange(@($lblName, $btnInc, $btnRaid, $lblTimer))
-            $row.BindHover($lblName); $row.BindHover($btnInc); $row.BindHover($btnRaid); $row.BindHover($lblTimer)
-            $script:MacroRowControls += @{ Name = $a.Name; Row = $row; LblName = $lblName; Col2 = $btnInc; Col3 = $btnRaid; TimerLabel = $lblTimer }
+            $row.Controls.AddRange(@($lblName, $btnInc, $btnRaid, $lblTimer, $btnEdit))
+            $row.BindHover($lblName); $row.BindHover($btnInc); $row.BindHover($btnRaid); $row.BindHover($lblTimer); $row.BindHover($btnEdit)
+            $script:MacroRowControls += @{ Name = $a.Name; Row = $row; LblName = $lblName; Col2 = $btnInc; Col3 = $btnRaid; TimerLabel = $lblTimer; EditBtn = $btnEdit }
             $me = New-Object MacroRowEntry
-            $me.Row = $row; $me.LblName = $lblName; $me.Col2 = $btnInc; $me.Col3 = $btnRaid; $me.TimerLabel = $lblTimer
+            $me.Row = $row; $me.LblName = $lblName; $me.Col2 = $btnInc; $me.Col3 = $btnRaid; $me.TimerLabel = $lblTimer; $me.EditBtn = $btnEdit
             $macroEntryList.Add($me)
         } elseif ($isPixelmas) {
             $btnInc = New-Object StateToggleButton
@@ -5681,14 +5889,16 @@ function Rebuild-MacroRows([bool]$force) {
                     }
                 }
             } $false
+            $btnHrs.Enabled = $true
+            $btnEdit.Enabled = ($hrsIdx -gt 0)
             Update-Choice $btnHrs
             $btnHrs.Add_Click({ param($s, $e) Show-DarkMenu $s $s.Tag.Items ([int]$s.Tag.Index) })
 
-            $row.Controls.AddRange(@($lblName, $btnFood, $btnHrs, $lblTimer))
-            $row.BindHover($lblName); $row.BindHover($btnFood); $row.BindHover($btnHrs); $row.BindHover($lblTimer)
-            $script:MacroRowControls += @{ Name = $a.Name; Row = $row; LblName = $lblName; Col2 = $btnFood; Col3 = $btnHrs; TimerLabel = $lblTimer }
+            $row.Controls.AddRange(@($lblName, $btnFood, $btnHrs, $lblTimer, $btnEdit))
+            $row.BindHover($lblName); $row.BindHover($btnFood); $row.BindHover($btnHrs); $row.BindHover($lblTimer); $row.BindHover($btnEdit)
+            $script:MacroRowControls += @{ Name = $a.Name; Row = $row; LblName = $lblName; Col2 = $btnFood; Col3 = $btnHrs; TimerLabel = $lblTimer; EditBtn = $btnEdit }
             $me = New-Object MacroRowEntry
-            $me.Row = $row; $me.LblName = $lblName; $me.Col2 = $btnFood; $me.Col3 = $btnHrs; $me.TimerLabel = $lblTimer
+            $me.Row = $row; $me.LblName = $lblName; $me.Col2 = $btnFood; $me.Col3 = $btnHrs; $me.TimerLabel = $lblTimer; $me.EditBtn = $btnEdit
             $macroEntryList.Add($me)
         }
         $hostPnl.Controls.Add($row)
@@ -5719,7 +5929,7 @@ function Invoke-EditAccount($a) {
     if ($a.Food -ne $r.Food -or $a.FoodType -ne $r.FoodType) { $script:BossNext.Remove("food/account/$old") }
     if ($a.Fps -ne $r.Fps -and $script:Bindings.ContainsKey($old)) { Write-Log "'$($r.Name)': the new Max FPS applies the next time it launches." }
     if ([bool]$a.Mute -ne $r.Mute -and $script:Bindings.ContainsKey($old)) { Write-Log "'$($r.Name)': the new mute setting applies the next time it launches." }
-    foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute') { $a[$k] = $r[$k] }
+    foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute', 'Pixelmas') { $a[$k] = $r[$k] }
     if ($old -ne $r.Name) {
         foreach ($tbl in $script:Bindings, $script:Due, $script:Tries, $script:LastActivity, $script:AfkRetryAt, $script:PixelmasState) { if ($tbl.ContainsKey($old)) { $tbl[$r.Name] = $tbl[$old]; $tbl.Remove($old) } }
         foreach ($kind in 'account/', 'raid/account/', 'food/account/') {
@@ -5752,6 +5962,8 @@ function Invoke-RemoveAccounts($names) {
     if ($ans -ne 'Yes') { return }
     foreach ($n in $names) {
         Stop-AccountClient $n
+        foreach ($tbl in $script:Tries, $script:LastActivity, $script:AfkRetryAt, $script:PixelmasState) { $tbl.Remove($n) }
+        foreach ($kind in 'account/', 'raid/account/', 'food/account/') { $script:BossNext.Remove("$kind$n") }
         $a = Find-Account $n; if ($a) { $script:Accounts.Remove($a) }
     }
     Save-Config
@@ -5840,7 +6052,9 @@ function Build-Form {
     $titleLeft.Add_Paint({ param($s, $e)
         $g = $e.Graphics
         $g.SmoothingMode = 'AntiAlias'
-        $g.FillEllipse((New-Object System.Drawing.SolidBrush $script:C.Accent), 14, 10, 16, 16)
+        $br = New-Object System.Drawing.SolidBrush $script:C.Accent
+        $g.FillEllipse($br, 14, 10, 16, 16)
+        $br.Dispose()
         [Skin]::DrawText($g, 'M', $script:F.Bold10, (New-Object System.Drawing.Rectangle(14, 10, 16, 16)), [System.Drawing.Color]::Black, [System.Drawing.ContentAlignment]::MiddleCenter, $false)
         [Skin]::DrawText($g, 'Multi Roblox Manager', $script:F.Semi12, (New-Object System.Drawing.Rectangle(40, 0, 300, ($s.Height - 1))), $script:C.Fg, [System.Drawing.Color]::Black, [System.Drawing.ContentAlignment]::MiddleLeft, $false)
     })
@@ -5857,8 +6071,10 @@ function Build-Form {
     $btnCls.Add_Click({ $script:form.Close() })
     $form.Add_Resize({ if ($script:btnMax) { $script:btnMax.IsMaximized = ($script:form.WindowState -eq 'Maximized'); $script:btnMax.Invalidate() } })
     $form.Add_SizeChanged({ if ($script:btnMax) { $script:btnMax.IsMaximized = ($script:form.WindowState -eq 'Maximized'); $script:btnMax.Invalidate() } })
-    $script:btnPauseMacros = New-GhostBtn 'Pause macros' 'pause'
-    $script:btnPauseMacros.IconSize = 12; $script:btnPauseMacros.Margin = New-Object System.Windows.Forms.Padding(0, 5, 8, 0)
+    $script:btnPauseMacros = New-GhostBtn '' 'pause'
+    $script:btnPauseMacros.IconSize = 12
+    $script:btnPauseMacros.TabStop = $false
+    $script:btnPauseMacros.Margin = New-Object System.Windows.Forms.Padding(0, 5, 6, 0)
     $script:btnPauseMacros.Add_Click({ Set-MacrosPaused (-not $script:Cfg.MacrosPaused) })
     Update-PauseUi
     $titleRight.Controls.AddRange(@($script:btnInstallUpdate, $script:btnPauseMacros, $btnMin, $script:btnMax, $btnCls))
@@ -6116,16 +6332,6 @@ function Build-Form {
     $script:lblBoss.Padding = New-Object System.Windows.Forms.Padding(0, 2, 0, 0)
     $script:lblBoss.Font = $script:F.Semi12; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $false
 
-    $script:pixelmasHint = New-Object System.Windows.Forms.Panel
-    $script:pixelmasHint.Dock = 'Top'; $script:pixelmasHint.Height = 48; $script:pixelmasHint.BackColor = $script:C.Bg; $script:pixelmasHint.Visible = $false
-    foreach ($line in 'A game that is not in a raid has to be on the wave screen. A due Boss Rush goes first.',
-                      'Limited event: solos the Krampus raid on Blizzard. Any other raid is left first.') {
-        $hint = New-Object CrispLabel
-        $hint.Dock = 'Top'; $hint.Height = 20; $hint.BackColor = $script:C.Bg; $hint.ForeColor = $script:C.Muted; $hint.Font = $script:F.Reg12
-        $hint.AutoEllipsis = $true; $hint.Text = $line
-        $script:pixelmasHint.Controls.Add($hint)
-    }
-
     $macroHeader = New-Object BorderPanel
     $macroHeader.Dock = 'Top'; $macroHeader.Height = 33; $macroHeader.BackColor = $script:C.Bg
     $macroHeader.BottomLine = $script:C.Line
@@ -6154,7 +6360,6 @@ function Build-Form {
 
     $pgApl.Controls.Add($macroRows)
     $pgApl.Controls.Add($macroHeader)
-    $pgApl.Controls.Add($script:pixelmasHint)
     $pgApl.Controls.Add($script:lblBoss)
     $pgApl.Controls.Add($macroSpacer)
     $pgApl.Controls.Add($subBar)
@@ -6322,7 +6527,11 @@ function Build-Form {
             $id = $it.Tag.Pid
             foreach ($k in @($script:Bindings.Keys)) { if ($script:Bindings[$k].Pid -eq $id) { $script:Bindings.Remove($k); $script:Due.Remove($k) } }
             try { Stop-Process -Id $id -Force -ErrorAction Stop; Write-Log "Closed client PID $id." } catch { Write-Log "Could not close PID ${id}: $($_.Exception.Message)" }
+            $script:lvClients.Items.Remove($it)
         }
+        Update-ClientActionButtons
+        Update-AccountList
+        Update-Telemetry @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue)
     })
     $script:btnClientCloseAll.Add_Click({ Invoke-StopAll })   # not PerformClick on Stop all: it is hidden on this page, and a hidden button ignores that
     $bTile.Add_Click({ try { [void](Invoke-Tile) } catch { Write-Log $_.Exception.Message } })
@@ -6370,9 +6579,10 @@ function Build-Form {
             if ($a -and -not $script:Bindings.ContainsKey($a.Name)) { $script:Tries[$a.Name] = 0; [void](Add-ToQueue $a 0) }
             elseif ($a) { Write-Log "'$($a.Name)' is already running." }
         }
+        Update-AccountList; Update-Telemetry
     })
     $miCtxStop = $acctMenu.Items.Add('Stop'); $miCtxStop.ForeColor = $script:C.Fg; $miCtxStop.Padding = New-Object System.Windows.Forms.Padding(8, 4, 16, 4)
-    $miCtxStop.Add_Click({ foreach ($it in @($script:lvAccts.SelectedItems)) { Stop-AccountClient $it.Text } })
+    $miCtxStop.Add_Click({ foreach ($it in @($script:lvAccts.SelectedItems)) { Stop-AccountClient $it.Text }; Update-AccountList; Update-Telemetry })
     $miCtxEdit = $acctMenu.Items.Add('Edit account'); $miCtxEdit.ForeColor = $script:C.Fg; $miCtxEdit.Padding = New-Object System.Windows.Forms.Padding(8, 4, 16, 4)
     $miCtxEdit.Add_Click({ $it = $script:lvAccts.SelectedItems | Select-Object -First 1; if ($it) { Invoke-EditAccount (Find-Account $it.Text) } })
     $miCtxDup = $acctMenu.Items.Add('Duplicate'); $miCtxDup.ForeColor = $script:C.Fg; $miCtxDup.Padding = New-Object System.Windows.Forms.Padding(8, 4, 16, 4)
@@ -6384,7 +6594,10 @@ function Build-Form {
     $miCtxDel = $acctMenu.Items.Add('Remove'); $miCtxDel.ForeColor = $script:C.Red; $miCtxDel.Padding = New-Object System.Windows.Forms.Padding(8, 4, 16, 4)
     $miCtxDel.Add_Click({ Invoke-RemoveAccounts @($script:lvAccts.SelectedItems | ForEach-Object { $_.Text }) })
     $script:lvAccts.Add_MouseUp({ param($s, $e)
-        if ($e.Button -ne 'Right' -or $s.SelectedItems.Count -eq 0) { return }
+        if ($e.Button -ne 'Right') { return }
+        $hit = $s.GetItemAt($e.X, $e.Y)
+        if (-not $hit) { return }
+        if (-not $hit.Selected) { $s.SelectedItems.Clear(); $hit.Selected = $true }   # keep a selection of several rows
         $loud = @(Get-SelectedAccounts | Where-Object { -not $_.Mute }).Count
         $script:muteItem.Tag = $loud -gt 0; $script:muteItem.Text = if ($loud) { 'Mute' } else { 'Unmute' }
         $script:acctMenu.Show($s, $e.Location)
@@ -6482,8 +6695,10 @@ function Build-Form {
         Set-ActivePage 'accounts'
         if (Enable-Lock) { Write-Log 'Multi-instance lock acquired. Add accounts below, or launch Roblox yourself.' }
         else { Write-Log 'Roblox is already running, so the lock is OFF. Click Multi-instance to close it and turn the lock on.' }
+        if ($script:ConfigLinkProblem) { Write-Log $script:ConfigLinkProblem }
         if ($script:ConfigProblem) { Write-Log $script:ConfigProblem }
-        if ($script:Cfg.MacrosPaused) { Write-Log 'Macros are still paused from last time. Click Resume macros at the top to continue.' }
+        if ($script:Bindings.Count) { Write-Log "Still running from before, linked again: $(@($script:Bindings.Keys | Sort-Object) -join ', ')." }
+        if ($script:Cfg.MacrosPaused) { Write-Log 'Macros are still paused from last time. Click the Resume icon at the top right to continue.' }
         Update-LockUi
         try { Update-Tick } catch { Write-Log "Update error: $($_.Exception.Message)" }
         $script:timer.Start()

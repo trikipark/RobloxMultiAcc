@@ -7,7 +7,8 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - Accounts = a browser profile signed in to Roblox + a game to join. **Launch** opens the game in that profile.
 - **Launch all** checks the first window for 8 seconds on a normal cold start, then waits 2 seconds after identifying each client before launching the next. An installer or replacement first window keeps the longer startup checks. Account delays still apply.
 - Auto-rejoin when a client closes, disconnects or freezes.
-- **Pause macros** in the title bar stops every macro at once, so you can use the mouse.
+- **Pause** (the icon in the title bar) stops every macro at once, so you can use the mouse.
+- **Editable timers**: set when each account's next Boss Rush or feed is due.
 - Closes each account's browser window once its game has opened (switch next to the auto-rejoin setting), so your desktop stays tidy.
 - If the game page opens but Roblox doesn't start, it refreshes the page (F5) after 12 s, up to twice.
 - **Auto Boss Rush (1h)** checks each selected account separately and starts a ready rush with AutoHotkey v2.
@@ -48,12 +49,20 @@ To tile existing games on the primary screen without restarting the manager, dou
 
 ## Pause macros
 
-Click **Pause macros** in the title bar, on any page, to stop Boss Rush, raids, Auto Feed, Pixelmas and Anti-AFK. A macro that is clicking stops right away. The button turns into **Resume macros**.
+Click the pause icon in the title bar (**Pause all macros**), on any page, to stop Boss Rush, raids, Auto Feed, Pixelmas and Anti-AFK. A macro that is clicking stops right away. The icon turns into a play icon (**Unpause all macros**); click it to continue.
 
 - Timers keep counting, so anything that came due starts soon after you resume.
 - Launching, auto-rejoin and Multi-instance carry on. Automatic tiling waits until you resume.
 - Anti-AFK is paused too, so a long pause can get idle accounts disconnected.
 - The pause is remembered when you close the manager.
+
+## Editing a timer
+
+On the **Boss Rush** and **Auto Feed** tabs, click an account's pencil icon or double-click its row to set when it is due next. Type minutes (`45`), `2:30`, `2h 30m` or `0` for **Due now**, up to 24 hours, or use a preset. After that check the usual timer takes over again.
+
+- A time you set while that account is being checked is kept.
+- Postponing a Boss Rush does not start the account's raid early. Raids still wait for a Rush.
+- Macros wait while an edit window is open, for two minutes at most.
 
 ## Frozen games
 
@@ -79,7 +88,7 @@ The log is color-coded (green for successes, red for errors, amber for waits/ret
 
 ### Optional raids after Boss Rush
 
-Double-click each account, enable **Include in Auto Boss Rush (1h)**, and set **After Boss Rush** to Infinite (default), Arsenal Horror, Siege Golem or Twin Devils. Save each choice. Launch through the manager so each window is linked to its account. Leave **Auto 1h** enabled.
+Double-click each account, enable **Include in Auto Boss Rush (1h)**, and set **After Boss Rush** to Infinite (default), Arsenal Horror, Siege Golem or Owl Empress. Save each choice. Launch through the manager so each window is linked to its account. Leave **Auto 1h** enabled.
 
 After a Rush start or Resting result, the manager checks for waves after 30 seconds. It opens Play > Raids > View Bosses, selects the account's tab, advances right up to twice and requires Abyss and Auto Raid ON before clicking Play Solo. The game handles repeat runs. If the boss or difficulty cannot be verified, it retries without changing the Rush deadline. A raid already in progress is left running until the next Rush check. Changing the selection takes effect on the next raid entry.
 
@@ -170,15 +179,18 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - `CloseBrowser` (default `true`): close the account's browser window after its game opens. Same as the switch.
 - `BossRush` (default `false`) enables automatic checks. `BossNext` holds UTC deadlines in ticks by account and by process ID plus start time. This preserves cooldowns across rejoins and manager restarts while the same client stays open. Each account entry also stores `BossRush` (`true`/`false`) to opt in or out of automatic Boss Rush and Raid checks.
 - `AutoFeed` (default `false`) is the Feed switch. Each account stores `Food` (hours, 0 = off) and `FoodType` (1-10, in Food Bag order).
-- `MacrosPaused` (default `false`) is the Pause macros button.
+- `MacrosPaused` (default `false`) is the pause icon in the title bar.
+- `ClientLinks` remembers which open game belongs to which account (process ID plus start time), so a restarted manager links them again.
 - `Pixelmas` (default `false`) is the Auto raid switch on the Pixelmas tab. Each account's own `Pixelmas` (default `true`) says whether it joins.
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
 
+To let a second copy of the manager use the same settings, put a `config.path.json` (git-ignored) next to its script: `{"Path": "C:/path/to/config.json"}`. Write `/` or `\\` in the path, not a single `\`. A relative path starts at the script's folder. If the file cannot be used, the log says so.
+
 ## Notes
 - The window uses the Inter font from the `fonts` folder (its license is in there too). Without it the manager falls back to Segoe UI. Names with letters Inter lacks, such as Thai, Korean or emoji, use a matching Windows font.
 - Antivirus / SmartScreen may warn about an unsigned script; that is expected.
-- Closing the manager turns the multi-instance lock off (running clients keep running).
+- Closing the manager turns the multi-instance lock off (running clients keep running). When you open it again, games it launched that are still open are linked to their accounts again, so macros and auto-rejoin carry on.
 - Opening the manager while it is already open brings the open window forward.
 - If `config.json` is ever damaged, it is kept as `config.damaged-<date>.json` and the log says so.
 - Use at your own risk; check Roblox's Terms of Use for your situation.
