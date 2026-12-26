@@ -62,17 +62,69 @@ $script:TickCount  = 0
 function RGB($hex) { [System.Drawing.ColorTranslator]::FromHtml($hex) }
 $script:C = @{
     Bg = RGB '#000000'; Panel = RGB '#0c0c0c'; Row = RGB '#0c0c0c'; Header = RGB '#161616'; Sel = RGB '#2a2a2a'
-    Btn = RGB '#1b1b1b'; BtnHot = RGB '#333333'; Fg = RGB '#ededed'; Muted = RGB '#8e8e8e'
-    Accent = RGB '#ffffff'; Green = RGB '#86b89c'; Red = RGB '#e0808a'; Amber = RGB '#d3b172'
-    Line = RGB '#242424'; New = RGB '#14201a'; Backdrop = RGB '#000000'; GreenLine = RGB '#285c4a'; RedLine = RGB '#6b323c'
+    Btn = RGB '#15161a'; BtnHot = RGB '#23252b'; Fg = RGB '#c8ccd4'; FgStrong = RGB '#d4d8e0'; Muted = RGB '#8f95a0'
+    HeaderText = RGB '#848a94'; Dim = RGB '#737882'
+    Accent = RGB '#d4d8e0'; Green = RGB '#86b89c'; Red = RGB '#e0808a'; Amber = RGB '#d3b172'
+    Line = RGB '#1d1f24'; New = RGB '#14201a'; Backdrop = RGB '#000000'; GreenLine = RGB '#285c4a'; RedLine = RGB '#6b323c'
 }
-$script:F = @{
-    Reg12  = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-    Semi12 = New-Object System.Drawing.Font('Segoe UI Semibold', 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-    Semi14 = New-Object System.Drawing.Font('Segoe UI Semibold', 15, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-    Semi11 = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-    Reg11  = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
-    Bold10 = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+
+# Register bundled static Inter TTF fonts privately for BOTH Win32 GDI (TextBox) and GDI+ (System.Drawing.Font).
+$script:FontDir = Join-Path $PSScriptRoot 'fonts'
+$script:HasBundledInter = $false
+$script:PrivateFonts = $null
+$script:FontFamMap = @{}
+if (Test-Path -LiteralPath $script:FontDir) {
+    if (-not ('FontBoot' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FontBoot {
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    public static extern int AddFontResourceEx(string lpszFilename, uint fl, IntPtr pdv);
+    public const uint FR_PRIVATE = 0x10;
+}
+'@
+    }
+    $ttfs = @(Get-ChildItem -LiteralPath $script:FontDir -Filter '*.ttf' -ErrorAction SilentlyContinue | Sort-Object Name)
+    $added = 0
+    $script:PrivateFonts = New-Object System.Drawing.Text.PrivateFontCollection
+    foreach ($t in $ttfs) {
+        if ([FontBoot]::AddFontResourceEx($t.FullName, [FontBoot]::FR_PRIVATE, [IntPtr]::Zero) -gt 0) { $added++ }
+        $script:PrivateFonts.AddFontFile($t.FullName)
+    }
+    foreach ($fm in $script:PrivateFonts.Families) {
+        $script:FontFamMap[$fm.Name] = $fm
+    }
+    if ($added -gt 0 -and $script:FontFamMap.ContainsKey('Inter') -and $script:FontFamMap.ContainsKey('Inter Medium') -and $script:FontFamMap.ContainsKey('Inter SemiBold')) {
+        $script:HasBundledInter = $true
+    }
+}
+if ($script:HasBundledInter) {
+    $script:BaseFontName   = 'Inter'
+    $script:MediumFontName = 'Inter Medium'
+    $script:SemiFontName   = 'Inter SemiBold'
+    $script:F = @{
+        Reg12  = New-Object System.Drawing.Font($script:FontFamMap['Inter'], 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Med12  = New-Object System.Drawing.Font($script:FontFamMap['Inter Medium'], 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Semi12 = New-Object System.Drawing.Font($script:FontFamMap['Inter SemiBold'], 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Semi14 = New-Object System.Drawing.Font($script:FontFamMap['Inter SemiBold'], 15, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Semi11 = New-Object System.Drawing.Font($script:FontFamMap['Inter SemiBold'], 12, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Reg11  = New-Object System.Drawing.Font($script:FontFamMap['Inter'], 12, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Bold10 = New-Object System.Drawing.Font($script:FontFamMap['Inter'], 11, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    }
+} else {
+    $script:BaseFontName   = 'Segoe UI'
+    $script:MediumFontName = 'Segoe UI'
+    $script:SemiFontName   = 'Segoe UI Semibold'
+    $script:F = @{
+        Reg12  = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Med12  = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Semi12 = New-Object System.Drawing.Font('Segoe UI Semibold', 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Semi14 = New-Object System.Drawing.Font('Segoe UI Semibold', 15, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Semi11 = New-Object System.Drawing.Font('Segoe UI Semibold', 12, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Reg11  = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        Bold10 = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    }
 }
 $script:Font     = $script:F.Reg12
 $script:FontBold = $script:F.Semi12
@@ -265,7 +317,9 @@ function New-AppIcon {
     $g = [System.Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'AntiAlias'
     $g.FillEllipse((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#ffffff'))), 1, 1, 30, 30)
     $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
-    $g.DrawString('M', (New-Object System.Drawing.Font('Segoe UI Semibold', 14)), [System.Drawing.Brushes]::Black, (New-Object System.Drawing.RectangleF(0, 1, 32, 32)), $sf)
+    $iconFont = if ($script:HasBundledInter) { New-Object System.Drawing.Font($script:FontFamMap['Inter SemiBold'], 14) } else { New-Object System.Drawing.Font('Segoe UI Semibold', 14) }
+    $g.DrawString('M', $iconFont, [System.Drawing.Brushes]::Black, (New-Object System.Drawing.RectangleF(0, 1, 32, 32)), $sf)
+    $iconFont.Dispose()
     $g.Dispose()
     [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
 }
@@ -360,7 +414,7 @@ function Write-Log($msg) {
     if ($lv -and -not $lv.IsDisposed) {
         $it = New-Object System.Windows.Forms.ListViewItem($timeStr)
         $it.UseItemStyleForSubItems = $false
-        $it.Font = $script:F.Reg12; $it.ForeColor = (RGB '#666666'); $it.BackColor = $script:C.Bg
+        $it.Font = $script:F.Reg12; $it.ForeColor = $script:C.Dim; $it.BackColor = $script:C.Bg
         $srcColor = if ($src -eq 'System') { $script:C.Muted } else { $script:C.Fg }
         [void]$it.SubItems.Add($src, $srcColor, $script:C.Bg, $script:F.Semi12)
         [void]$it.SubItems.Add([string]$msg, $color, $script:C.Bg, $script:F.Reg12)
@@ -890,26 +944,43 @@ using System.Text.RegularExpressions;
 using System.Windows.Forms;
 public static class Skin {
     static readonly byte[] DarkBgLut = BuildGammaLut(0.84);
+    static System.Windows.Media.FontFamily BundledFontFamily;
+    static string BundledFontName;
     static readonly Dictionary<string, System.Windows.Media.Typeface> TypefaceCache = new Dictionary<string, System.Windows.Media.Typeface>();
     static readonly Dictionary<string, int> WidthCache = new Dictionary<string, int>();
     static readonly Dictionary<string, Bitmap> TextBmpCache = new Dictionary<string, Bitmap>();
     static readonly Queue<string> TextBmpOrder = new Queue<string>();
     static ImageAttributes[] AlphaAttrs;
-    const int MaxTextBmpCache = 512;
+    const int MaxTextBmpCache = 1024;
     const int MaxWidthCache = 2048;
+
+    public static void RegisterFontDir(string dir) {
+        if (string.IsNullOrEmpty(dir) || !System.IO.Directory.Exists(dir)) return;
+        try {
+            string path = dir.TrimEnd('\\', '/') + "\\";
+            Uri uri = new Uri(path);
+            foreach (System.Windows.Media.FontFamily ff in System.Windows.Media.Fonts.GetFontFamilies(uri)) {
+                BundledFontFamily = ff;
+                BundledFontName = "Inter";
+                if (ff.Source != null && ff.Source.IndexOf("Inter", StringComparison.OrdinalIgnoreCase) >= 0) break;
+            }
+            TypefaceCache.Clear();
+            ClearTextCache();
+        } catch { }
+    }
 
     static ImageAttributes GetAlphaAttr(float alpha) {
         if (AlphaAttrs == null) {
-            AlphaAttrs = new ImageAttributes[26];
-            for (int i = 0; i <= 25; i++) {
+            AlphaAttrs = new ImageAttributes[64];
+            for (int i = 0; i <= 63; i++) {
                 ColorMatrix cm = new ColorMatrix();
-                cm.Matrix33 = i / 25f;
+                cm.Matrix33 = i / 63f;
                 ImageAttributes ia = new ImageAttributes();
                 ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
                 AlphaAttrs[i] = ia;
             }
         }
-        int idx = (int)Math.Round(Math.Max(0f, Math.Min(1f, alpha)) * 25f);
+        int idx = (int)Math.Round(Math.Max(0f, Math.Min(1f, alpha)) * 63f);
         return AlphaAttrs[idx];
     }
 
@@ -924,16 +995,22 @@ public static class Skin {
 
     static void ResolveFont(Font font, out string fam, out double px, out int weight) {
         if (font == null) {
-            fam = "Segoe UI";
+            fam = BundledFontName ?? "Segoe UI";
             px = 13.0;
             weight = 400;
             return;
         }
         px = font.Unit == GraphicsUnit.Point ? (double)font.Size * 96.0 / 72.0 : (double)font.Size;
-        string rawName = font.Name ?? "Segoe UI";
-        if (rawName.IndexOf("Semibold", StringComparison.OrdinalIgnoreCase) >= 0) {
-            fam = "Segoe UI";
+        string rawName = (!string.IsNullOrEmpty(font.Name) ? font.Name : "Segoe UI").Trim();
+        if (rawName.Equals("Microsoft Sans Serif", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(font.OriginalFontName)) {
+            rawName = font.OriginalFontName.Trim();
+        }
+        if (rawName.EndsWith(" Semibold", StringComparison.OrdinalIgnoreCase)) {
+            fam = rawName.Substring(0, rawName.Length - " Semibold".Length).Trim();
             weight = font.Bold ? 700 : 600;
+        } else if (rawName.EndsWith(" Medium", StringComparison.OrdinalIgnoreCase)) {
+            fam = rawName.Substring(0, rawName.Length - " Medium".Length).Trim();
+            weight = font.Bold ? 700 : 500;
         } else {
             fam = rawName;
             weight = font.Bold ? 700 : 400;
@@ -944,8 +1021,12 @@ public static class Skin {
         string key = fam + "|" + weight.ToString(CultureInfo.InvariantCulture);
         System.Windows.Media.Typeface tf;
         if (!TypefaceCache.TryGetValue(key, out tf)) {
+            System.Windows.Media.FontFamily wpfFam =
+                (BundledFontFamily != null && fam != null && fam.StartsWith("Inter", StringComparison.OrdinalIgnoreCase))
+                    ? BundledFontFamily
+                    : new System.Windows.Media.FontFamily(fam);
             tf = new System.Windows.Media.Typeface(
-                new System.Windows.Media.FontFamily(fam),
+                wpfFam,
                 System.Windows.FontStyles.Normal,
                 System.Windows.FontWeight.FromOpenTypeWeight(weight),
                 System.Windows.FontStretches.Normal);
@@ -954,15 +1035,21 @@ public static class Skin {
         return tf;
     }
 
-    static Bitmap RenderDirectWriteBitmap(string text, string fam, double px, int weight, Color color, int truncW) {
+    static Bitmap RenderDirectWriteBitmap(string text, string fam, double px, int weight, Color color, Color bgColor, int truncW) {
         System.Windows.Media.Typeface tf = GetTypeface(fam, weight);
+        bool useClearType = (bgColor.A == 255);
+        System.Windows.Media.SolidColorBrush fgBrush = useClearType
+            ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(color.R, color.G, color.B))
+            : System.Windows.Media.Brushes.White;
+        if (useClearType) fgBrush.Freeze();
+
         System.Windows.Media.FormattedText ft = new System.Windows.Media.FormattedText(
             text,
             CultureInfo.CurrentUICulture,
             System.Windows.FlowDirection.LeftToRight,
             tf,
             px,
-            System.Windows.Media.Brushes.White,
+            fgBrush,
             new System.Windows.Media.NumberSubstitution(),
             System.Windows.Media.TextFormattingMode.Display,
             1.0);
@@ -971,16 +1058,28 @@ public static class Skin {
             ft.MaxTextWidth = truncW;
             ft.Trimming = System.Windows.TextTrimming.CharacterEllipsis;
         }
-        int w = Math.Max(1, (int)Math.Ceiling(ft.WidthIncludingTrailingWhitespace) + 1);
+        int w = Math.Max(1, (int)Math.Ceiling(ft.WidthIncludingTrailingWhitespace) + 2);
         if (truncW > 0 && w > truncW) w = truncW;
         int h = Math.Max(1, (int)Math.Ceiling(ft.Height));
 
         System.Windows.Media.DrawingVisual dv = new System.Windows.Media.DrawingVisual();
         System.Windows.Media.TextOptions.SetTextFormattingMode(dv, System.Windows.Media.TextFormattingMode.Display);
-        System.Windows.Media.TextOptions.SetTextRenderingMode(dv, System.Windows.Media.TextRenderingMode.Grayscale);
         System.Windows.Media.TextOptions.SetTextHintingMode(dv, System.Windows.Media.TextHintingMode.Fixed);
-        using (System.Windows.Media.DrawingContext dc = dv.RenderOpen()) {
-            dc.DrawText(ft, new System.Windows.Point(0.0, 0.0));
+        if (useClearType) {
+            System.Windows.Media.RenderOptions.SetClearTypeHint(dv, System.Windows.Media.ClearTypeHint.Enabled);
+            System.Windows.Media.TextOptions.SetTextRenderingMode(dv, System.Windows.Media.TextRenderingMode.ClearType);
+            System.Windows.Media.SolidColorBrush bgBrush = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(bgColor.R, bgColor.G, bgColor.B));
+            bgBrush.Freeze();
+            using (System.Windows.Media.DrawingContext dc = dv.RenderOpen()) {
+                dc.DrawRectangle(bgBrush, null, new System.Windows.Rect(0.0, 0.0, w, h));
+                dc.DrawText(ft, new System.Windows.Point(0.0, 0.0));
+            }
+        } else {
+            System.Windows.Media.TextOptions.SetTextRenderingMode(dv, System.Windows.Media.TextRenderingMode.Grayscale);
+            using (System.Windows.Media.DrawingContext dc = dv.RenderOpen()) {
+                dc.DrawText(ft, new System.Windows.Point(0.0, 0.0));
+            }
         }
 
         System.Windows.Media.Imaging.RenderTargetBitmap rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
@@ -991,24 +1090,103 @@ public static class Skin {
         byte[] buf = new byte[stride * h];
         rtb.CopyPixels(buf, stride, 0);
 
-        int lum = (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
-        byte[] lut = lum >= 80 ? DarkBgLut : null;
-        int fr = color.R, fgC = color.G, fb = color.B, fa = color.A;
-        for (int i = 0; i < buf.Length; i += 4) {
-            byte cov = buf[i + 3];
-            if (cov == 0) { buf[i] = 0; buf[i + 1] = 0; buf[i + 2] = 0; continue; }
-            if (lut != null) cov = lut[cov];
-            int a = (cov * fa + 127) / 255;
-            buf[i + 3] = (byte)a;
-            buf[i + 2] = (byte)((fr * a + 127) / 255);
-            buf[i + 1] = (byte)((fgC * a + 127) / 255);
-            buf[i + 0] = (byte)((fb * a + 127) / 255);
+        if (!useClearType) {
+            int lum = (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
+            byte[] lut = lum >= 80 ? DarkBgLut : null;
+            int fr = color.R, fgC = color.G, fb = color.B, fa = color.A;
+            for (int i = 0; i < buf.Length; i += 4) {
+                byte cov = buf[i + 3];
+                if (cov == 0) { buf[i] = 0; buf[i + 1] = 0; buf[i + 2] = 0; continue; }
+                if (lut != null) cov = lut[cov];
+                int a = (cov * fa + 127) / 255;
+                buf[i + 3] = (byte)a;
+                buf[i + 2] = (byte)((fr * a + 127) / 255);
+                buf[i + 1] = (byte)((fgC * a + 127) / 255);
+                buf[i + 0] = (byte)((fb * a + 127) / 255);
+            }
         }
 
         Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
         BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, bmp.PixelFormat);
         Marshal.Copy(buf, 0, bd.Scan0, buf.Length);
         bmp.UnlockBits(bd);
+        return bmp;
+    }
+
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct GdiSize { public int cx; public int cy; }
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern bool GetTextExtentPoint32W(IntPtr hdc, string s, int len, out GdiSize sz);
+
+    static Size MeasureGdiExact(string text, Font font) {
+        if (string.IsNullOrEmpty(text) || font == null) return Size.Empty;
+        IntPtr dc = CreateCompatibleDC(IntPtr.Zero);
+        if (dc == IntPtr.Zero) return TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        IntPtr hf = IntPtr.Zero;
+        IntPtr old = IntPtr.Zero;
+        try {
+            hf = font.ToHfont();
+            old = SelectObject(dc, hf);
+            GdiSize sz;
+            if (GetTextExtentPoint32W(dc, text, text.Length, out sz)) {
+                return new Size(sz.cx, sz.cy);
+            }
+        } finally {
+            if (old != IntPtr.Zero) SelectObject(dc, old);
+            if (hf != IntPtr.Zero) DeleteObject(hf);
+            DeleteDC(dc);
+        }
+        return TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+    }
+
+    static Bitmap RenderGdiClearTypeBitmap(string text, Font font, Color color, Color bgColor, int truncW) {
+        TextFormatFlags baseFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        Size sz = MeasureGdiExact(text, font);
+        int w = Math.Max(1, sz.Width + 1);
+        if (truncW > 0 && w > truncW) w = truncW;
+        int h = Math.Max(1, sz.Height + 2);
+        Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppRgb);
+        using (Graphics bg = Graphics.FromImage(bmp)) {
+            bg.Clear(bgColor);
+            TextFormatFlags drawFlags = baseFlags | TextFormatFlags.VerticalCenter;
+            if (truncW > 0) drawFlags |= TextFormatFlags.EndEllipsis;
+            TextRenderer.DrawText(bg, text, font, new Rectangle(0, 0, w, h), color, bgColor, drawFlags);
+        }
+        return bmp;
+    }
+
+    static Bitmap RenderTrackedClearTypeBitmap(string text, Font font, Color color, Color bgColor, float trackingPx, out int advanceW) {
+        TextFormatFlags baseFlags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+        int n = text.Length;
+        string[] chs = new string[n];
+        int[] cws = new int[n];
+        double[] xs = new double[n];
+        double cx = 0.0;
+        int maxH = 1;
+        for (int i = 0; i < n; i++) {
+            string ch = text[i].ToString();
+            chs[i] = ch;
+            Size sz = MeasureGdiExact(ch, font);
+            int cw = sz.Width;
+            if (ch == " " && cw < 3) cw = 3;
+            cws[i] = cw;
+            xs[i] = cx;
+            if (sz.Height > maxH) maxH = sz.Height;
+            cx += cw + trackingPx;
+        }
+        advanceW = (int)Math.Round(cx);
+        int w = Math.Max(1, (int)Math.Ceiling(cx) + 2);
+        int h = Math.Max(1, maxH + 2);
+        Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppRgb);
+        using (Graphics bg = Graphics.FromImage(bmp)) {
+            bg.Clear(bgColor);
+            TextFormatFlags drawFlags = baseFlags | TextFormatFlags.VerticalCenter;
+            for (int i = 0; i < n; i++) {
+                TextRenderer.DrawText(bg, chs[i], font, new Rectangle((int)Math.Round(xs[i]), 0, cws[i] + 4, h), color, Color.Transparent, drawFlags);
+            }
+        }
         return bmp;
     }
 
@@ -1078,23 +1256,29 @@ public static class Skin {
         return (int)Math.Ceiling(w);
     }
 
-    static Bitmap GetCachedTextBitmap(string text, Font font, Color color, int truncW) {
-        string fam; double px; int weight;
-        ResolveFont(font, out fam, out px, out weight);
-        string key = string.Concat(text, "\x1f", fam, "|", px.ToString("0.##", CultureInfo.InvariantCulture), "|", weight.ToString(CultureInfo.InvariantCulture), "|", color.ToArgb().ToString(CultureInfo.InvariantCulture), "|", truncW.ToString(CultureInfo.InvariantCulture));
-        Bitmap bmp;
-        if (!TextBmpCache.TryGetValue(key, out bmp)) {
-            if (TextBmpCache.Count >= MaxTextBmpCache) {
-                for (int i = 0; i < 128 && TextBmpOrder.Count > 0; i++) {
-                    string oldKey = TextBmpOrder.Dequeue();
-                    Bitmap oldBmp;
-                    if (TextBmpCache.TryGetValue(oldKey, out oldBmp)) {
-                        TextBmpCache.Remove(oldKey);
-                        if (oldBmp != null) oldBmp.Dispose();
-                    }
+    static void EvictCacheIfNeeded() {
+        if (TextBmpCache.Count >= MaxTextBmpCache) {
+            for (int i = 0; i < 256 && TextBmpOrder.Count > 0; i++) {
+                string oldKey = TextBmpOrder.Dequeue();
+                Bitmap oldBmp;
+                if (TextBmpCache.TryGetValue(oldKey, out oldBmp)) {
+                    TextBmpCache.Remove(oldKey);
+                    if (oldBmp != null) oldBmp.Dispose();
                 }
             }
-            bmp = RenderDirectWriteBitmap(text, fam, px, weight, color, truncW);
+        }
+    }
+
+    static Bitmap GetCachedTextBitmap(string text, Font font, Color color, Color bgColor, int truncW) {
+        string fam; double px; int weight;
+        ResolveFont(font, out fam, out px, out weight);
+        string key = string.Concat(text, "\x1f", fam, "|", px.ToString("0.##", CultureInfo.InvariantCulture), "|", weight.ToString(CultureInfo.InvariantCulture), "|", color.ToArgb().ToString(CultureInfo.InvariantCulture), "|", bgColor.ToArgb().ToString(CultureInfo.InvariantCulture), "|", truncW.ToString(CultureInfo.InvariantCulture));
+        Bitmap bmp;
+        if (!TextBmpCache.TryGetValue(key, out bmp)) {
+            EvictCacheIfNeeded();
+            bmp = (bgColor.A == 255 && font != null)
+                ? RenderGdiClearTypeBitmap(text, font, color, bgColor, truncW)
+                : RenderDirectWriteBitmap(text, fam, px, weight, color, Color.Transparent, truncW);
             TextBmpCache[key] = bmp;
             TextBmpOrder.Enqueue(key);
         }
@@ -1115,12 +1299,16 @@ public static class Skin {
     }
 
     public static void DrawText(Graphics g, string text, Font font, Rectangle r, Color color, ContentAlignment align, bool ellipsis) {
+        DrawText(g, text, font, r, color, Color.Transparent, align, ellipsis);
+    }
+
+    public static void DrawText(Graphics g, string text, Font font, Rectangle r, Color color, Color bgColor, ContentAlignment align, bool ellipsis) {
         if (string.IsNullOrEmpty(text) || r.Width <= 0 || r.Height <= 0) return;
         if (System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA) {
             try {
                 int natW = MeasureWidth(text, font);
                 int truncW = (!UiAnimator.FastSlide && ellipsis && r.Width > 0 && natW > r.Width) ? r.Width : 0;
-                Bitmap bmp = GetCachedTextBitmap(text, font, color, truncW);
+                Bitmap bmp = GetCachedTextBitmap(text, font, color, bgColor, truncW);
                 int dx, dy;
                 AlignRect(r, bmp.Width, bmp.Height, align, out dx, out dy);
                 Rectangle clip = Rectangle.Intersect(r, new Rectangle(dx, dy, bmp.Width, bmp.Height));
@@ -1134,16 +1322,21 @@ public static class Skin {
     }
 
     public static void DrawTextAlpha(Graphics g, string text, Font font, Rectangle r, Color color, float alpha, ContentAlignment align, bool ellipsis) {
+        DrawTextAlpha(g, text, font, r, color, Color.Transparent, alpha, align, ellipsis);
+    }
+
+    public static void DrawTextAlpha(Graphics g, string text, Font font, Rectangle r, Color color, Color bgColor, float alpha, ContentAlignment align, bool ellipsis) {
         if (string.IsNullOrEmpty(text) || r.Width <= 0 || r.Height <= 0 || alpha <= 0.01f) return;
         if (alpha >= 0.99f) {
-            DrawText(g, text, font, r, color, align, ellipsis);
+            DrawText(g, text, font, r, color, bgColor, align, ellipsis);
             return;
         }
         if (alpha < 0f) alpha = 0f;
         if (System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA) {
             try {
-                // Use truncW = 0 when fading so changing panel widths hit the existing bitmap cache with zero DirectWrite churn.
-                Bitmap bmp = GetCachedTextBitmap(text, font, color, 0);
+                // Reuse the already-cached GDI ClearType bitmap over opaque bgColor (zero Frame-1 WPF stall, exact alpha fade, zero pop).
+                Color cacheBg = bgColor.A == 255 ? bgColor : Color.Transparent;
+                Bitmap bmp = GetCachedTextBitmap(text, font, color, cacheBg, 0);
                 int dx, dy;
                 AlignRect(r, bmp.Width, bmp.Height, align, out dx, out dy);
                 Rectangle clip = Rectangle.Intersect(r, new Rectangle(dx, dy, bmp.Width, bmp.Height));
@@ -1169,7 +1362,7 @@ public static class Skin {
 
     public static int MeasureWidth(string text, Font font) {
         if (string.IsNullOrEmpty(text)) return 0;
-        if (System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA) {
+        if (font != null) {
             try {
                 string fam; double px; int weight;
                 ResolveFont(font, out fam, out px, out weight);
@@ -1177,18 +1370,7 @@ public static class Skin {
                 int w;
                 if (!WidthCache.TryGetValue(key, out w)) {
                     if (WidthCache.Count >= MaxWidthCache) WidthCache.Clear();
-                    System.Windows.Media.Typeface tf = GetTypeface(fam, weight);
-                    System.Windows.Media.FormattedText ft = new System.Windows.Media.FormattedText(
-                        text,
-                        CultureInfo.CurrentUICulture,
-                        System.Windows.FlowDirection.LeftToRight,
-                        tf,
-                        px,
-                        System.Windows.Media.Brushes.White,
-                        new System.Windows.Media.NumberSubstitution(),
-                        System.Windows.Media.TextFormattingMode.Display,
-                        1.0);
-                    w = (int)Math.Ceiling(ft.WidthIncludingTrailingWhitespace);
+                    w = MeasureGdiExact(text, font).Width;
                     WidthCache[key] = w;
                 }
                 return w;
@@ -1201,17 +1383,48 @@ public static class Skin {
     }
 
     public static int DrawTrackedText(Graphics g, string text, Font font, int x, int y, int h, Color color, float trackingPx) {
-        return DrawTrackedTextAlpha(g, text, font, x, y, h, color, 1f, trackingPx);
+        return DrawTrackedTextAlpha(g, text, font, x, y, h, color, Color.Transparent, 1f, trackingPx);
+    }
+
+    public static int DrawTrackedText(Graphics g, string text, Font font, int x, int y, int h, Color color, Color bgColor, float trackingPx) {
+        return DrawTrackedTextAlpha(g, text, font, x, y, h, color, bgColor, 1f, trackingPx);
     }
 
     public static int DrawTrackedTextAlpha(Graphics g, string text, Font font, int x, int y, int h, Color color, float alpha, float trackingPx) {
+        return DrawTrackedTextAlpha(g, text, font, x, y, h, color, Color.Transparent, alpha, trackingPx);
+    }
+
+    public static int DrawTrackedTextAlpha(Graphics g, string text, Font font, int x, int y, int h, Color color, Color bgColor, float alpha, float trackingPx) {
         if (string.IsNullOrEmpty(text) || alpha <= 0.01f) return x;
+        if (bgColor.A == 255 && System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA) {
+            try {
+                string fam; double px; int weight;
+                ResolveFont(font, out fam, out px, out weight);
+                string key = string.Concat("TRK\x1f", text, "\x1f", fam, "|", px.ToString("0.##", CultureInfo.InvariantCulture), "|", weight.ToString(CultureInfo.InvariantCulture), "|", color.ToArgb().ToString(CultureInfo.InvariantCulture), "|", bgColor.ToArgb().ToString(CultureInfo.InvariantCulture), "|", trackingPx.ToString("0.##", CultureInfo.InvariantCulture));
+                Bitmap bmp;
+                if (!TextBmpCache.TryGetValue(key, out bmp)) {
+                    EvictCacheIfNeeded();
+                    int adv;
+                    bmp = RenderTrackedClearTypeBitmap(text, font, color, bgColor, trackingPx, out adv);
+                    TextBmpCache[key] = bmp;
+                    TextBmpOrder.Enqueue(key);
+                }
+                int dy = y + (h - bmp.Height) / 2;
+                if (alpha >= 0.99f) {
+                    g.DrawImage(bmp, x, dy, bmp.Width, bmp.Height);
+                } else {
+                    ImageAttributes ia = GetAlphaAttr(alpha);
+                    g.DrawImage(bmp, new Rectangle(x, dy, bmp.Width, bmp.Height), 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
+                }
+                return x + bmp.Width - 2;
+            } catch { }
+        }
         float cx = x;
         for (int i = 0; i < text.Length; i++) {
             string ch = text[i].ToString();
             int cw = MeasureWidth(ch, font);
             if (ch == " " && cw < 3) cw = 3;
-            DrawTextAlpha(g, ch, font, new Rectangle((int)Math.Round(cx), y, cw + 2, h), color, alpha, ContentAlignment.MiddleLeft, false);
+            DrawTextAlpha(g, ch, font, new Rectangle((int)Math.Round(cx), y, cw + 2, h), color, Color.Transparent, alpha, ContentAlignment.MiddleLeft, false);
             cx += cw + trackingPx;
         }
         return (int)Math.Round(cx);
@@ -1219,7 +1432,8 @@ public static class Skin {
 
     public static void AttachProportionalColumns(ListView lv, float[] weights, int[] mins, int fixedLastWidth) {
         if (lv == null || weights == null || mins == null) return;
-        lv.Resize += delegate {
+        Action sync = delegate {
+            if (lv.IsDisposed || !lv.Visible) return;
             int n = lv.Columns.Count;
             if (n < 2) return;
             int count = fixedLastWidth > 0 ? n - 1 : n;
@@ -1249,11 +1463,15 @@ public static class Skin {
             }
             lv.EndUpdate();
         };
+        lv.Resize += delegate { sync(); };
+        lv.VisibleChanged += delegate { if (lv.Visible) sync(); };
+        UiAnimator.FastSlideEnded += delegate { if (!lv.IsDisposed && lv.Visible) sync(); };
     }
 
     public static void AttachStretchColumn(ListView lv, int sc) {
         if (lv == null || sc < 0) return;
-        lv.Resize += delegate {
+        Action sync = delegate {
+            if (lv.IsDisposed || !lv.Visible) return;
             int n = lv.Columns.Count;
             if (n < 2 || sc >= n) return;
             int used = 0;
@@ -1266,6 +1484,9 @@ public static class Skin {
             lv.Columns[sc].Width = targetW;
             lv.Invalidate();
         };
+        lv.Resize += delegate { sync(); };
+        lv.VisibleChanged += delegate { if (lv.Visible) sync(); };
+        UiAnimator.FastSlideEnded += delegate { if (!lv.IsDisposed && lv.Visible) sync(); };
     }
 
     public static void Attach(ListView lv, Font headFont, Color headBack, Color headText, Color selected) {
@@ -1298,15 +1519,16 @@ public static class Skin {
             int w = e.Header.Width;
             Rectangle cell = new Rectangle(e.Bounds.X, e.Bounds.Y, w, e.Bounds.Height);
             bool isHov = (e.ItemIndex == hoverIdx);
+            Color cellBg = e.Item.Selected ? (isHov ? selHov.Color : sel.Color) : (isHov ? hov.Color : e.Item.BackColor);
             if (e.Item.Selected) e.Graphics.FillRectangle(isHov ? selHov : sel, cell);
             else if (isHov) e.Graphics.FillRectangle(hov, cell);
-            else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) e.Graphics.FillRectangle(bgBlack, cell);
+            else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) { e.Graphics.FillRectangle(bgBlack, cell); cellBg = Color.Black; }
             else using (SolidBrush back = new SolidBrush(e.Item.BackColor)) e.Graphics.FillRectangle(back, cell);
             if (e.ItemIndex < lv.Items.Count - 1)
                 e.Graphics.DrawLine(rowLine, cell.Left, cell.Bottom - 1, cell.Right, cell.Bottom - 1);
             int padLeft = e.ColumnIndex == 0 ? 0 : 12;
             Rectangle r = new Rectangle(cell.X + padLeft, cell.Y, Math.Max(10, w - padLeft - 6), cell.Height - 1);
-            Skin.DrawText(e.Graphics, e.SubItem.Text, e.SubItem.Font, r, e.SubItem.ForeColor, ContentAlignment.MiddleLeft, true);
+            Skin.DrawText(e.Graphics, e.SubItem.Text, e.SubItem.Font, r, e.SubItem.ForeColor, cellBg, ContentAlignment.MiddleLeft, true);
         };
     }
 
@@ -1406,9 +1628,10 @@ public static class Skin {
             int w = e.Header.Width;
             Rectangle cell = new Rectangle(e.Bounds.X, e.Bounds.Y, w, e.Bounds.Height);
             bool isHov = (e.ItemIndex == hoverIdx);
+            Color cellBg = e.Item.Selected ? (isHov ? selHov.Color : sel.Color) : (isHov ? hov.Color : e.Item.BackColor);
             if (e.Item.Selected) e.Graphics.FillRectangle(isHov ? selHov : sel, cell);
             else if (isHov) e.Graphics.FillRectangle(hov, cell);
-            else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) e.Graphics.FillRectangle(bgBlack, cell);
+            else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) { e.Graphics.FillRectangle(bgBlack, cell); cellBg = Color.Black; }
             else using (SolidBrush back = new SolidBrush(e.Item.BackColor)) e.Graphics.FillRectangle(back, cell);
             if (e.ItemIndex < lv.Items.Count - 1)
                 e.Graphics.DrawLine(rowLine, cell.Left, cell.Bottom - 1, cell.Right, cell.Bottom - 1);
@@ -1418,7 +1641,7 @@ public static class Skin {
 
             if (e.ColumnIndex == 0) {
                 Rectangle r0 = new Rectangle(cell.X, cell.Y, Math.Max(10, w - 8), cell.Height - 1);
-                Skin.DrawText(e.Graphics, txt, boldFont, r0, Color.FromArgb(237, 237, 237), ContentAlignment.MiddleLeft, true);
+                Skin.DrawText(e.Graphics, txt, boldFont, r0, Color.FromArgb(200, 204, 212), cellBg, ContentAlignment.MiddleLeft, true);
                 return;
             }
             if (e.ColumnIndex == 1) {
@@ -1428,8 +1651,8 @@ public static class Skin {
                     string p2 = txt.Substring(slash + 2);
                     int w1 = Skin.MeasureWidth(e.Graphics, p1, regFont);
                     int x = cell.X + padLeft;
-                    Skin.DrawText(e.Graphics, p1, regFont, new Rectangle(x, cell.Y, w1 + 2, cell.Height - 1), Color.FromArgb(120, 120, 120), ContentAlignment.MiddleLeft, false);
-                    Skin.DrawText(e.Graphics, p2, regFont, new Rectangle(x + w1, cell.Y, Math.Max(10, w - padLeft - w1 - 6), cell.Height - 1), Color.FromArgb(237, 237, 237), ContentAlignment.MiddleLeft, true);
+                    Skin.DrawText(e.Graphics, p1, regFont, new Rectangle(x, cell.Y, w1 + 2, cell.Height - 1), Color.FromArgb(132, 138, 148), cellBg, ContentAlignment.MiddleLeft, false);
+                    Skin.DrawText(e.Graphics, p2, regFont, new Rectangle(x + w1, cell.Y, Math.Max(10, w - padLeft - w1 - 6), cell.Height - 1), Color.FromArgb(200, 204, 212), cellBg, ContentAlignment.MiddleLeft, true);
                     return;
                 }
             }
@@ -1442,16 +1665,16 @@ public static class Skin {
                     int x = cell.X + padLeft;
                     int w1 = Skin.MeasureWidth(e.Graphics, p1, regFont);
                     int w2 = Skin.MeasureWidth(e.Graphics, dotSep, regFont);
-                    Skin.DrawText(e.Graphics, p1, regFont, new Rectangle(x, cell.Y, w1 + 2, cell.Height - 1), Color.FromArgb(237, 237, 237), ContentAlignment.MiddleLeft, false);
-                    Skin.DrawText(e.Graphics, dotSep, regFont, new Rectangle(x + w1, cell.Y, w2 + 2, cell.Height - 1), Color.FromArgb(74, 74, 74), ContentAlignment.MiddleLeft, false);
-                    Skin.DrawText(e.Graphics, p3, regFont, new Rectangle(x + w1 + w2, cell.Y, Math.Max(10, w - padLeft - w1 - w2 - 6), cell.Height - 1), Color.FromArgb(142, 142, 142), ContentAlignment.MiddleLeft, false);
+                    Skin.DrawText(e.Graphics, p1, regFont, new Rectangle(x, cell.Y, w1 + 2, cell.Height - 1), Color.FromArgb(200, 204, 212), cellBg, ContentAlignment.MiddleLeft, false);
+                    Skin.DrawText(e.Graphics, dotSep, regFont, new Rectangle(x + w1, cell.Y, w2 + 2, cell.Height - 1), Color.FromArgb(74, 78, 86), cellBg, ContentAlignment.MiddleLeft, false);
+                    Skin.DrawText(e.Graphics, p3, regFont, new Rectangle(x + w1 + w2, cell.Y, Math.Max(10, w - padLeft - w1 - w2 - 6), cell.Height - 1), Color.FromArgb(143, 149, 160), cellBg, ContentAlignment.MiddleLeft, false);
                     return;
                 }
             }
             if (e.ColumnIndex == 3) {
-                Color c3 = (txt == "\u2014") ? Color.FromArgb(78, 78, 78) : Color.FromArgb(142, 142, 142);
+                Color c3 = (txt == "\u2014") ? Color.FromArgb(84, 88, 96) : Color.FromArgb(143, 149, 160);
                 Rectangle r3 = new Rectangle(cell.X + padLeft, cell.Y, Math.Max(10, w - padLeft - 6), cell.Height - 1);
-                Skin.DrawText(e.Graphics, txt, regFont, r3, c3, ContentAlignment.MiddleLeft, true);
+                Skin.DrawText(e.Graphics, txt, regFont, r3, c3, cellBg, ContentAlignment.MiddleLeft, true);
                 return;
             }
             if (e.ColumnIndex == 4) {
@@ -1461,13 +1684,13 @@ public static class Skin {
                     using (SolidBrush db = new SolidBrush(Color.FromArgb(134, 184, 156)))
                         e.Graphics.FillEllipse(db, x, cell.Y + (cell.Height - 6f) / 2f, 6f, 6f);
                     Rectangle r4 = new Rectangle(x + 12, cell.Y, Math.Max(10, w - padLeft - 18), cell.Height - 1);
-                    Skin.DrawText(e.Graphics, txt, boldFont, r4, Color.FromArgb(134, 184, 156), ContentAlignment.MiddleLeft, true);
+                    Skin.DrawText(e.Graphics, txt, boldFont, r4, Color.FromArgb(134, 184, 156), cellBg, ContentAlignment.MiddleLeft, true);
                     return;
                 }
                 Color c4 = txt == "Stopped" ? Color.FromArgb(120, 120, 120) : e.SubItem.ForeColor;
                 Font f4 = txt == "Stopped" ? regFont : e.SubItem.Font;
                 Rectangle r4b = new Rectangle(x, cell.Y, Math.Max(10, w - padLeft - 6), cell.Height - 1);
-                Skin.DrawText(e.Graphics, txt, f4, r4b, c4, ContentAlignment.MiddleLeft, true);
+                Skin.DrawText(e.Graphics, txt, f4, r4b, c4, cellBg, ContentAlignment.MiddleLeft, true);
                 return;
             }
             if (e.ColumnIndex == lv.Columns.Count - 1) {
@@ -1509,9 +1732,9 @@ public static class Skin {
 
     public static void AttachClients(ListView lv, Font regFont, Font boldFont) {
         SolidBrush bgBlack = new SolidBrush(Color.Black);
-        SolidBrush sel = new SolidBrush(Color.FromArgb(31, 31, 31));
-        SolidBrush hov = new SolidBrush(Color.FromArgb(13, 13, 13)), selHov = new SolidBrush(Color.FromArgb(38, 38, 38));
-        Pen rowLine = new Pen(Color.FromArgb(20, 20, 20));
+        SolidBrush sel = new SolidBrush(Color.FromArgb(29, 31, 36));
+        SolidBrush hov = new SolidBrush(Color.FromArgb(16, 17, 20)), selHov = new SolidBrush(Color.FromArgb(35, 37, 43));
+        Pen rowLine = new Pen(Color.FromArgb(24, 26, 30));
         int hoverIdx = -1;
         Action<int> redrawRow = delegate(int idx) {
             if (idx >= 0 && idx < lv.Items.Count) {
@@ -1531,26 +1754,27 @@ public static class Skin {
             int w = e.Header.Width;
             Rectangle cell = new Rectangle(e.Bounds.X, e.Bounds.Y, w, e.Bounds.Height);
             bool isHov = (e.ItemIndex == hoverIdx);
+            Color cellBg = e.Item.Selected ? (isHov ? selHov.Color : sel.Color) : (isHov ? hov.Color : e.Item.BackColor);
             if (e.Item.Selected) e.Graphics.FillRectangle(isHov ? selHov : sel, cell);
             else if (isHov) e.Graphics.FillRectangle(hov, cell);
-            else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) e.Graphics.FillRectangle(bgBlack, cell);
+            else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) { e.Graphics.FillRectangle(bgBlack, cell); cellBg = Color.Black; }
             else using (SolidBrush back = new SolidBrush(e.Item.BackColor)) e.Graphics.FillRectangle(back, cell);
             if (e.ItemIndex < lv.Items.Count - 1)
                 e.Graphics.DrawLine(rowLine, cell.Left, cell.Bottom - 1, cell.Right, cell.Bottom - 1);
             int padLeft = e.ColumnIndex == 0 ? 0 : 12;
             Font f = (e.ColumnIndex == 1 || e.ColumnIndex == 6) ? boldFont : regFont;
             Color fg = e.ColumnIndex == 6 ? e.SubItem.ForeColor
-                     : (e.ColumnIndex == 0 || e.ColumnIndex == 1 || e.ColumnIndex == 3) ? Color.FromArgb(237, 237, 237)
-                     : Color.FromArgb(142, 142, 142);
+                     : (e.ColumnIndex == 0 || e.ColumnIndex == 1 || e.ColumnIndex == 3) ? Color.FromArgb(200, 204, 212)
+                     : Color.FromArgb(143, 149, 160);
             Rectangle r = new Rectangle(cell.X + padLeft, cell.Y, Math.Max(10, w - padLeft - 6), cell.Height - 1);
-            Skin.DrawText(e.Graphics, e.SubItem.Text, f, r, fg, ContentAlignment.MiddleLeft, true);
+            Skin.DrawText(e.Graphics, e.SubItem.Text, f, r, fg, cellBg, ContentAlignment.MiddleLeft, true);
         };
     }
 
     public static void AttachLog(ListView lv, Font regFont, Font boldFont) {
         SolidBrush bgBlack = new SolidBrush(Color.Black);
-        SolidBrush hov = new SolidBrush(Color.FromArgb(13, 13, 13));
-        Pen rowLine = new Pen(Color.FromArgb(20, 20, 20));
+        SolidBrush hov = new SolidBrush(Color.FromArgb(16, 17, 20));
+        Pen rowLine = new Pen(Color.FromArgb(24, 26, 30));
         int hoverIdx = -1;
         Action<int> redrawRow = delegate(int idx) {
             if (idx >= 0 && idx < lv.Items.Count) {
@@ -1568,18 +1792,19 @@ public static class Skin {
         lv.DrawSubItem += delegate(object s, DrawListViewSubItemEventArgs e) {
             int w = e.Header.Width;
             Rectangle cell = new Rectangle(e.Bounds.X, e.Bounds.Y, w, e.Bounds.Height);
+            Color cellBg = (e.ItemIndex == hoverIdx) ? hov.Color : e.Item.BackColor;
             if (e.ItemIndex == hoverIdx) e.Graphics.FillRectangle(hov, cell);
-            else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) e.Graphics.FillRectangle(bgBlack, cell);
+            else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) { e.Graphics.FillRectangle(bgBlack, cell); cellBg = Color.Black; }
             else using (SolidBrush back = new SolidBrush(e.Item.BackColor)) e.Graphics.FillRectangle(back, cell);
             if (e.ItemIndex < lv.Items.Count - 1)
                 e.Graphics.DrawLine(rowLine, cell.Left, cell.Bottom - 1, cell.Right, cell.Bottom - 1);
             int padLeft = e.ColumnIndex == 0 ? 0 : 12;
             Font f = e.ColumnIndex == 1 ? boldFont : regFont;
-            Color fg = e.ColumnIndex == 0 ? Color.FromArgb(102, 102, 102)
-                     : e.ColumnIndex == 1 ? (e.SubItem.Text == "System" ? Color.FromArgb(142, 142, 142) : Color.FromArgb(237, 237, 237))
+            Color fg = e.ColumnIndex == 0 ? Color.FromArgb(115, 120, 130)
+                     : e.ColumnIndex == 1 ? (e.SubItem.Text == "System" ? Color.FromArgb(143, 149, 160) : Color.FromArgb(200, 204, 212))
                      : e.SubItem.ForeColor;
             Rectangle r = new Rectangle(cell.X + padLeft, cell.Y, Math.Max(10, w - padLeft - 6), cell.Height - 1);
-            Skin.DrawText(e.Graphics, e.SubItem.Text, f, r, fg, ContentAlignment.MiddleLeft, true);
+            Skin.DrawText(e.Graphics, e.SubItem.Text, f, r, fg, cellBg, ContentAlignment.MiddleLeft, true);
         };
     }
 
@@ -1680,7 +1905,7 @@ public class CrispLabel : Control {
         Color bg = BackColor == Color.Transparent ? (Parent != null ? Parent.BackColor : Color.Black) : BackColor;
         e.Graphics.Clear(bg);
         Rectangle r = new Rectangle(Padding.Left, Padding.Top, Math.Max(1, Width - Padding.Horizontal), Math.Max(1, Height - Padding.Vertical));
-        Skin.DrawText(e.Graphics, Text, Font, r, ForeColor, TextAlign, AutoEllipsis);
+        Skin.DrawText(e.Graphics, Text, Font, r, ForeColor, bg, TextAlign, AutoEllipsis);
     }
 }
 
@@ -1764,7 +1989,7 @@ public static class UiAnimator {
         if (!jobs.Contains(step)) jobs.Add(step);
         if (timer == null) {
             timer = new Timer();
-            timer.Interval = 16;
+            timer.Interval = 7;
             timer.Tick += delegate {
                 for (int i = jobs.Count - 1; i >= 0; i--) {
                     bool keep = false;
@@ -1785,10 +2010,10 @@ public static class UiAnimator {
         }
         if (vsyncBackupTimer == null) {
             vsyncBackupTimer = new Timer();
-            vsyncBackupTimer.Interval = 15;
+            vsyncBackupTimer.Interval = 6;
             vsyncBackupTimer.Tick += delegate {
                 if (vsyncJobs.Count == 0) { StopVSyncLoop(); return; }
-                if (!inIdleLoop && (vsyncClock.ElapsedMilliseconds - lastVsyncMs) >= 12) {
+                if (!inIdleLoop && (vsyncClock.ElapsedMilliseconds - lastVsyncMs) >= 6) {
                     StepVSyncJobs();
                 }
             };
@@ -1820,8 +2045,10 @@ public static class UiAnimator {
         try {
             NativeMsg msg;
             while (vsyncJobs.Count > 0 && !PeekMessage(out msg, IntPtr.Zero, 0, 0, 0)) {
-                StepVSyncJobs();
-                if (vsyncJobs.Count == 0) break;
+                if ((vsyncClock.ElapsedMilliseconds - lastVsyncMs) >= 4) {
+                    StepVSyncJobs();
+                    if (vsyncJobs.Count == 0) break;
+                }
                 try {
                     if (DwmFlush() != 0) System.Threading.Thread.Sleep(4);
                 } catch {
@@ -1958,7 +2185,7 @@ public class SmoothToggle : CheckBox {
         if (!string.IsNullOrEmpty(Text)) {
             Rectangle r = new Rectangle(42, 0, Math.Max(10, Width - 42), Height);
             Color textCol = Lerp(Lerp(ForeColor, Color.White, hoverT), bg, dimT * 0.5f);
-            Skin.DrawText(g, Text, Font, r, textCol, ContentAlignment.MiddleLeft, false);
+            Skin.DrawText(g, Text, Font, r, textCol, bg, ContentAlignment.MiddleLeft, false);
         }
     }
 }
@@ -2086,7 +2313,7 @@ public class SmoothTextButton : Button {
                 using (var pen = new Pen(ec, 1f)) g.DrawPath(pen, p);
             }
         }
-        Skin.DrawText(g, Text, Font, ClientRectangle, fg, ContentAlignment.MiddleCenter, false);
+        Skin.DrawText(g, Text, Font, ClientRectangle, fg, fill, ContentAlignment.MiddleCenter, false);
     }
 }
 
@@ -2125,8 +2352,8 @@ public class SmoothInputBox : Panel {
         Cursor = Enabled ? Cursors.IBeam : Cursors.Default;
         if (inner != null) {
             inner.Enabled = Enabled;
-            inner.BackColor = Enabled ? Color.FromArgb(10, 10, 10) : Color.FromArgb(7, 7, 7);
-            inner.ForeColor = Enabled ? Color.FromArgb(237, 237, 237) : Color.FromArgb(90, 90, 90);
+            inner.BackColor = Enabled ? Color.FromArgb(9, 10, 12) : Color.FromArgb(7, 7, 9);
+            inner.ForeColor = Enabled ? Color.FromArgb(200, 204, 212) : Color.FromArgb(90, 94, 102);
         }
         Invalidate();
     }
@@ -2141,10 +2368,10 @@ public class SmoothInputBox : Panel {
         Graphics g = e.Graphics;
         g.Clear(Parent != null ? Parent.BackColor : Color.Black);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Color fill = Enabled ? Color.FromArgb(10, 10, 10) : Color.FromArgb(7, 7, 7);
+        Color fill = Enabled ? Color.FromArgb(9, 10, 12) : Color.FromArgb(7, 7, 9);
         Color edge = Enabled
-            ? Lerp(Lerp(Color.FromArgb(38, 38, 38), Color.FromArgb(70, 70, 70), hoverT), Color.White, focusT)
-            : Color.FromArgb(26, 26, 26);
+            ? Lerp(Lerp(Color.FromArgb(29, 31, 36), Color.FromArgb(62, 66, 76), hoverT), Color.FromArgb(212, 216, 224), focusT)
+            : Color.FromArgb(24, 26, 30);
         float d = 12f; // r=6px
         using (var path = new GraphicsPath())
         using (var bgBrush = new SolidBrush(fill))
@@ -2221,8 +2448,10 @@ public class SmoothDropdownButton : Button {
         g.Clear(bg);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float actT = Math.Max(hoverT, openT);
+        Color btnBg = bg;
         if (IsInputVariant) {
             Color fill = Enabled ? Color.FromArgb(10, 10, 10) : Color.FromArgb(7, 7, 7);
+            btnBg = fill;
             Color edge = Enabled ? Lerp(Lerp(Color.FromArgb(38, 38, 38), Color.FromArgb(70, 70, 70), hoverT), Color.White, Math.Max(openT, Focused ? 1f : 0f)) : Color.FromArgb(26, 26, 26);
             using (var p = new GraphicsPath()) {
                 RoundPath(p, 0.5f, 0.5f, Width - 2f, Height - 2f, 6f);
@@ -2231,6 +2460,7 @@ public class SmoothDropdownButton : Button {
             }
         } else if (Enabled && actT > 0.01f) {
             Color fill = Lerp(bg, Color.FromArgb(23, 23, 23), actT);
+            btnBg = fill;
             using (var p = new GraphicsPath()) {
                 RoundPath(p, 0f, 0f, Width - 1f, Height - 1f, 6f);
                 using (var br = new SolidBrush(fill)) g.FillPath(br, p);
@@ -2241,8 +2471,8 @@ public class SmoothDropdownButton : Button {
         int padR = IsInputVariant ? 10 : 8;
         int chevBox = 14;
         int chevX = Width - padR - chevBox;
-        Color textCol = !Enabled ? Color.FromArgb(88, 88, 88)
-                      : (string.IsNullOrEmpty(Text) ? Color.FromArgb(142, 142, 142) : Lerp(Color.FromArgb(237, 237, 237), Color.White, actT));
+        Color textCol = !Enabled ? Color.FromArgb(88, 92, 100)
+                      : (string.IsNullOrEmpty(Text) ? Color.FromArgb(143, 149, 160) : Lerp(Color.FromArgb(200, 204, 212), Color.FromArgb(212, 216, 224), actT));
         string drawTxt = string.IsNullOrEmpty(Text) ? PlaceholderText : Text;
         int tagRight = chevX - 6;
 
@@ -2256,19 +2486,20 @@ public class SmoothDropdownButton : Button {
             int bh = 18;
             int bx = tagRight - bw;
             int by = (Height - bh) / 2;
+            Color tagBg = Color.FromArgb(26, 26, 26);
             using (var bp = new GraphicsPath()) {
                 RoundPath(bp, bx, by, bw, bh, 4f);
-                using (var bbr = new SolidBrush(Color.FromArgb(26, 26, 26))) g.FillPath(bbr, bp);
+                using (var bbr = new SolidBrush(tagBg)) g.FillPath(bbr, bp);
             }
-            Skin.DrawText(g, tagTxt, tf, new Rectangle(bx, by, bw, bh), Color.FromArgb(165, 165, 165), ContentAlignment.MiddleCenter, false);
+            Skin.DrawText(g, tagTxt, tf, new Rectangle(bx, by, bw, bh), Color.FromArgb(165, 165, 165), tagBg, ContentAlignment.MiddleCenter, false);
             Rectangle lr = new Rectangle(padL, 0, Math.Max(16, bx - padL - 6), Height);
-            Skin.DrawText(g, leftTxt, Font, lr, textCol, ContentAlignment.MiddleLeft, true);
+            Skin.DrawText(g, leftTxt, Font, lr, textCol, btnBg, ContentAlignment.MiddleLeft, true);
         } else {
             Rectangle tr = new Rectangle(padL, 0, Math.Max(16, chevX - 6 - padL), Height);
-            Skin.DrawText(g, drawTxt, Font, tr, textCol, ContentAlignment.MiddleLeft, true);
+            Skin.DrawText(g, drawTxt, Font, tr, textCol, btnBg, ContentAlignment.MiddleLeft, true);
         }
 
-        Color chevCol = !Enabled ? Color.FromArgb(62, 62, 62) : Lerp(Color.FromArgb(120, 120, 120), Color.FromArgb(237, 237, 237), actT);
+        Color chevCol = !Enabled ? Color.FromArgb(62, 66, 74) : Lerp(Color.FromArgb(132, 138, 148), Color.FromArgb(200, 204, 212), actT);
         var state = g.Save();
         g.TranslateTransform(chevX + chevBox / 2f, Height / 2f);
         g.RotateTransform(180f * openT);
@@ -2350,14 +2581,14 @@ public class DarkListHeader : Control {
         Dock = DockStyle.Top;
         Height = 33;
         BackColor = Color.Black;
-        ForeColor = Color.FromArgb(112, 112, 112);
+        ForeColor = Color.FromArgb(132, 138, 148);
         target.Resize += delegate { Invalidate(); };
         target.ColumnWidthChanged += delegate { Invalidate(); };
     }
     protected override void OnPaint(PaintEventArgs e) {
         Graphics g = e.Graphics;
         g.Clear(BackColor);
-        using (Pen p = new Pen(Color.FromArgb(31, 31, 31), 1f))
+        using (Pen p = new Pen(Color.FromArgb(29, 31, 36), 1f))
             g.DrawLine(p, 0, Height - 1, Width, Height - 1);
         int x = 0;
         for (int i = 0; i < target.Columns.Count; i++) {
@@ -2368,7 +2599,7 @@ public class DarkListHeader : Control {
             int rRight = (isLast && RightAlignLast) ? Math.Min(x + cw, Width - 2) : (x + cw);
             int rw = Math.Max(10, rRight - (x + padLeft) - (isLast && RightAlignLast ? 0 : 6));
             Rectangle r = new Rectangle(x + padLeft, 0, rw, Height - 1);
-            Skin.DrawText(g, ch.Text, Font, r, ForeColor, (isLast && RightAlignLast) ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft, !(isLast && RightAlignLast));
+            Skin.DrawText(g, ch.Text, Font, r, ForeColor, BackColor, (isLast && RightAlignLast) ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft, !(isLast && RightAlignLast));
             x += cw;
         }
     }
@@ -2442,11 +2673,11 @@ public class SidebarNavButton : Control {
         if (pressT > 0.02f) targetBg = Lerp(targetBg, Color.FromArgb(32, 32, 32), pressT);
         if (activeT > 0.01f || hoverT > 0.01f) FillRound(g, targetBg, 0, 0, Width - 1, Height - 1, 6f);
         if (activeT > 0.05f) {
-            using (SolidBrush bar = new SolidBrush(Color.FromArgb((int)(255 * activeT), 255, 255, 255)))
+            using (SolidBrush bar = new SolidBrush(Color.FromArgb((int)(255 * activeT), 212, 216, 224)))
                 g.FillRectangle(bar, 0, 6, 2, Math.Max(4, Height - 12));
         }
-        Color idleFg = Lerp(Color.FromArgb(142, 142, 142), Color.FromArgb(237, 237, 237), hoverT);
-        Color fg = Lerp(idleFg, Color.White, activeT);
+        Color idleFg = Lerp(Color.FromArgb(143, 149, 160), Color.FromArgb(200, 204, 212), hoverT);
+        Color fg = Lerp(idleFg, Color.FromArgb(212, 216, 224), activeT);
         float iconSz = 16f;
         float ct = Math.Max(0f, Math.Min(1f, CollapseT));
         // Expanded x=12, collapsed (w=38) centered x=11: keeps icons rock-solid instead of drifting across label text mid-slide.
@@ -2469,12 +2700,12 @@ public class SidebarNavButton : Control {
             int bTw = Skin.MeasureWidth(g, bs, bf);
             int bw = Math.Max(18, bTw + 6);
             Rectangle br = new Rectangle(Width - 12 - bw, 0, bw, Height);
-            Skin.DrawTextAlpha(g, bs, bf, br, bCol, textA, ContentAlignment.MiddleRight, false);
+            Skin.DrawTextAlpha(g, bs, bf, br, bCol, targetBg, textA, ContentAlignment.MiddleRight, false);
             rightReserve = bw + 18;
         }
         if (textA > 0.02f && Width > 54) {
             Rectangle tr = new Rectangle(38, 0, Math.Max(10, Width - 38 - rightReserve), Height);
-            Skin.DrawTextAlpha(g, LabelText ?? "", Font, tr, fg, textA, ContentAlignment.MiddleLeft, ct < 0.01f);
+            Skin.DrawTextAlpha(g, LabelText ?? "", Font, tr, fg, targetBg, textA, ContentAlignment.MiddleLeft, ct < 0.01f);
         }
     }
 }
@@ -2550,21 +2781,24 @@ public class GhostActionButton : Button {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float inset = pressT * 0.6f;
         Color fg;
+        Color btnBg = bg;
         if (IsPrimary) {
-            Color fill = Enabled ? Lerp(Lerp(Color.White, Color.FromArgb(226, 226, 226), hoverT), Color.FromArgb(208, 208, 208), pressT) : Color.FromArgb(60, 60, 60);
+            Color fill = Enabled ? Lerp(Lerp(Color.FromArgb(212, 216, 224), Color.FromArgb(196, 201, 211), hoverT), Color.FromArgb(180, 185, 195), pressT) : Color.FromArgb(60, 60, 60);
+            btnBg = fill;
             fg = Enabled ? Color.Black : Color.FromArgb(120, 120, 120);
             FillRound(g, fill, inset, inset, Width - 1 - inset * 2, Height - 1 - inset * 2, 6f);
         } else {
             if (Enabled && hoverT > 0.01f) {
-                Color hovFill = IsDanger ? Color.FromArgb(36, 21, 23) : Color.FromArgb(24, 24, 24);
-                Color prsFill = IsDanger ? Color.FromArgb(48, 26, 29) : Color.FromArgb(34, 34, 34);
-                FillRound(g, Lerp(bg, Lerp(hovFill, prsFill, pressT), hoverT), inset, inset, Width - 1 - inset * 2, Height - 1 - inset * 2, 6f);
+                Color hovFill = IsDanger ? Color.FromArgb(36, 21, 23) : Color.FromArgb(21, 22, 26);
+                Color prsFill = IsDanger ? Color.FromArgb(48, 26, 29) : Color.FromArgb(35, 37, 43);
+                btnBg = Lerp(bg, Lerp(hovFill, prsFill, pressT), hoverT);
+                FillRound(g, btnBg, inset, inset, Width - 1 - inset * 2, Height - 1 - inset * 2, 6f);
             }
-            if (!Enabled) fg = Color.FromArgb(60, 60, 60);
-            else if (IsDanger) fg = Lerp(Color.FromArgb(154, 154, 154), Color.FromArgb(224, 128, 138), hoverT);
-            else if (DotMode == 1) fg = Color.FromArgb(237, 237, 237);
-            else if (DotMode == 2) fg = Lerp(Color.FromArgb(142, 142, 142), Color.FromArgb(237, 237, 237), hoverT);
-            else fg = Lerp(Color.FromArgb(154, 154, 154), Color.FromArgb(237, 237, 237), hoverT);
+            if (!Enabled) fg = Color.FromArgb(60, 64, 72);
+            else if (IsDanger) fg = Lerp(Color.FromArgb(143, 149, 160), Color.FromArgb(224, 128, 138), hoverT);
+            else if (DotMode == 1) fg = Color.FromArgb(200, 204, 212);
+            else if (DotMode == 2) fg = Lerp(Color.FromArgb(143, 149, 160), Color.FromArgb(200, 204, 212), hoverT);
+            else fg = Lerp(Color.FromArgb(143, 149, 160), Color.FromArgb(200, 204, 212), hoverT);
         }
         if (string.IsNullOrEmpty(Text) && !string.IsNullOrEmpty(IconData) && DotMode == 0) {
             Skin.Icon(g, IconData, IconFilled, fg, (Width - IconSize) / 2f, (Height - IconSize) / 2f, IconSize, IconStroke);
@@ -2584,7 +2818,7 @@ public class GhostActionButton : Button {
         if (!string.IsNullOrEmpty(Text)) {
             int tw = Skin.MeasureWidth(g, Text, Font);
             Rectangle tr = new Rectangle(cx, 0, Math.Max(10, tw + 2), Height);
-            Skin.DrawText(g, Text, Font, tr, fg, ContentAlignment.MiddleLeft, false);
+            Skin.DrawText(g, Text, Font, tr, fg, btnBg, ContentAlignment.MiddleLeft, false);
             cx += tw + 6;
         }
         if (IconOnRight && !string.IsNullOrEmpty(IconData)) {
@@ -2642,12 +2876,14 @@ public class StateToggleButton : Button {
         Color bg = Parent != null ? Parent.BackColor : Color.Black;
         g.Clear(bg);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color btnBg = bg;
         if (Enabled && hoverT > 0.01f) {
             Color fill = Lerp(bg, Lerp(Color.FromArgb(24, 24, 24), Color.FromArgb(34, 34, 34), pressT), hoverT);
+            btnBg = fill;
             FillRound(g, fill, 0, 0, Width - 1, Height - 1, 6f);
         }
-        Color fg = !Enabled ? Color.FromArgb(72, 72, 72) : Lerp(IsOn ? Color.FromArgb(237, 237, 237) : Color.FromArgb(95, 95, 95), Color.White, hoverT);
-        Skin.DrawText(g, IsOn ? "On" : "Off", Font, new Rectangle(8, 0, Width - 10, Height), fg, ContentAlignment.MiddleLeft, false);
+        Color fg = !Enabled ? Color.FromArgb(72, 76, 84) : Lerp(IsOn ? Color.FromArgb(200, 204, 212) : Color.FromArgb(115, 120, 130), Color.FromArgb(212, 216, 224), hoverT);
+        Skin.DrawText(g, IsOn ? "On" : "Off", Font, new Rectangle(8, 0, Width - 10, Height), fg, btnBg, ContentAlignment.MiddleLeft, false);
     }
 }
 
@@ -2708,11 +2944,11 @@ public class SubTabButton : Button {
             using (SolidBrush db = new SolidBrush(dc)) g.FillEllipse(db, 0, (Height - 6f) / 2f, 6f, 6f);
             tx = 14;
         }
-        Color idleFg = Lerp(Color.FromArgb(112, 112, 112), Color.FromArgb(237, 237, 237), hoverT);
-        Color fg = Lerp(idleFg, Color.White, activeT);
-        Skin.DrawText(g, Text ?? "", Font, new Rectangle(tx, 0, Math.Max(10, Width - tx + 2), Height - 2), fg, ContentAlignment.MiddleLeft, false);
+        Color idleFg = Lerp(Color.FromArgb(132, 138, 148), Color.FromArgb(200, 204, 212), hoverT);
+        Color fg = Lerp(idleFg, Color.FromArgb(212, 216, 224), activeT);
+        Skin.DrawText(g, Text ?? "", Font, new Rectangle(tx, 0, Math.Max(10, Width - tx + 2), Height - 2), fg, bg, ContentAlignment.MiddleLeft, false);
         if (activeT > 0.04f) {
-            using (SolidBrush bar = new SolidBrush(Color.FromArgb((int)(255 * activeT), 255, 255, 255)))
+            using (SolidBrush bar = new SolidBrush(Color.FromArgb((int)(255 * activeT), 212, 216, 224)))
                 g.FillRectangle(bar, 0, Height - 2, Width, 2);
         }
     }
@@ -2769,8 +3005,10 @@ public class MultiLockFooterButton : Button {
         Color bg = Parent != null ? Parent.BackColor : Color.FromArgb(12, 12, 12);
         g.Clear(bg);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color btnBg = bg;
         if (hoverT > 0.01f) {
             Color fill = Lerp(bg, Lerp(Color.FromArgb(24, 24, 24), Color.FromArgb(34, 34, 34), pressT), hoverT);
+            btnBg = fill;
             FillRound(g, fill, 0, 0, Width - 1, Height - 1, 6f);
         }
         float ct = Math.Max(0f, Math.Min(1f, CollapseT));
@@ -2782,10 +3020,10 @@ public class MultiLockFooterButton : Button {
         else using (Pen pen = new Pen(Color.FromArgb(102, 102, 102), 1.0f + 0.5f * ct)) g.DrawEllipse(pen, dx, dy, d, d);
         float textA = Math.Max(0f, Math.Min(1f, 1f - ct * 2.2f));
         if (textA > 0.02f && Width > 64) {
-            Color nameCol = LockOn ? Color.FromArgb(237, 237, 237) : Lerp(Color.FromArgb(142, 142, 142), Color.FromArgb(237, 237, 237), hoverT);
-            Skin.DrawTextAlpha(g, "Multi-instance", Font, new Rectangle(26, 0, Math.Max(10, Width - 78), Height), nameCol, textA, ContentAlignment.MiddleLeft, false);
+            Color nameCol = LockOn ? Color.FromArgb(200, 204, 212) : Lerp(Color.FromArgb(143, 149, 160), Color.FromArgb(200, 204, 212), hoverT);
+            Skin.DrawTextAlpha(g, "Multi-instance", Font, new Rectangle(26, 0, Math.Max(10, Width - 78), Height), nameCol, btnBg, textA, ContentAlignment.MiddleLeft, false);
             Font sf = StatusFont != null ? StatusFont : Font;
-            Skin.DrawTextAlpha(g, LockOn ? "Active" : "Off", sf, new Rectangle(Width - 56, 0, 46, Height), Color.FromArgb(120, 120, 120), textA, ContentAlignment.MiddleRight, false);
+            Skin.DrawTextAlpha(g, LockOn ? "Active" : "Off", sf, new Rectangle(Width - 56, 0, 46, Height), Color.FromArgb(132, 138, 148), btnBg, textA, ContentAlignment.MiddleRight, false);
         }
     }
 }
@@ -2832,7 +3070,7 @@ public class TilePreviewPanel : Panel {
                 dpen.DashPattern = new float[] { 4f, 3f };
                 g.DrawPath(dpen, dp);
             }
-            Skin.DrawText(g, "Launch clients to preview tile layout", sf, new Rectangle(ix, iy, iw, ih), Color.FromArgb(95, 95, 95), ContentAlignment.MiddleCenter, false);
+            Skin.DrawText(g, "Launch clients to preview tile layout", sf, new Rectangle(ix, iy, iw, ih), Color.FromArgb(95, 95, 95), BackColor, ContentAlignment.MiddleCenter, false);
             return;
         }
         int cols = (int)Math.Ceiling(Math.Sqrt(n));   // same grid as Invoke-Tile
@@ -2845,15 +3083,16 @@ public class TilePreviewPanel : Panel {
             int r = i / cols;
             float tx = ix + c * (cw + gap);
             float ty = iy + r * (ch + gap);
+            Color tileBg = Color.FromArgb(17, 17, 17);
             using (var cp = MakeRound(tx, ty, cw, ch, 4f)) {
-                using (var br = new SolidBrush(Color.FromArgb(17, 17, 17))) g.FillPath(br, cp);
+                using (var br = new SolidBrush(tileBg)) g.FillPath(br, cp);
                 using (var pen = new Pen(Color.FromArgb(48, 48, 48), 1f)) g.DrawPath(pen, cp);
             }
             string spec = (WindowSpecs != null && i < WindowSpecs.Length) ? WindowSpecs[i] : "";
             int cy = (int)ty + (int)(ch / 2f);
-            Skin.DrawText(g, AccountNames[i] ?? "", nf, new Rectangle((int)tx + 6, cy - 18, Math.Max(8, (int)cw - 12), 18), Color.FromArgb(237, 237, 237), ContentAlignment.MiddleCenter, true);
+            Skin.DrawText(g, AccountNames[i] ?? "", nf, new Rectangle((int)tx + 6, cy - 18, Math.Max(8, (int)cw - 12), 18), Color.FromArgb(200, 204, 212), tileBg, ContentAlignment.MiddleCenter, true);
             if (!string.IsNullOrEmpty(spec)) {
-                Skin.DrawText(g, spec, sf, new Rectangle((int)tx + 6, cy, Math.Max(8, (int)cw - 12), 18), Color.FromArgb(112, 112, 112), ContentAlignment.MiddleCenter, true);
+                Skin.DrawText(g, spec, sf, new Rectangle((int)tx + 6, cy, Math.Max(8, (int)cw - 12), 18), Color.FromArgb(132, 138, 148), tileBg, ContentAlignment.MiddleCenter, true);
             }
         }
     }
@@ -2916,14 +3155,14 @@ public class SidebarNavHostPanel : Panel {
         float hdrA = Math.Max(0f, Math.Min(1f, 1f - ct * 2.4f));
         if (hdrA > 0.02f && HeaderFont != null) {
             Color secCol = Color.FromArgb(95, 95, 95);
-            Skin.DrawTrackedTextAlpha(g, "LAUNCHER", HeaderFont, 22, 10, 22, secCol, hdrA, 0.6f);
-            Skin.DrawTrackedTextAlpha(g, "MACROS", HeaderFont, 22, 122, 22, secCol, hdrA, 0.6f);
+            Skin.DrawTrackedTextAlpha(g, "LAUNCHER", HeaderFont, 22, 10, 22, secCol, BackColor, hdrA, 0.6f);
+            Skin.DrawTrackedTextAlpha(g, "MACROS", HeaderFont, 22, 122, 22, secCol, BackColor, hdrA, 0.6f);
             if (SubFont != null && ClientSize.Width > 90) {
                 string actTxt = ActiveMacroCount > 0 ? "1 active" : "0 active";
-                Skin.DrawTextAlpha(g, actTxt, SubFont, new Rectangle(ClientSize.Width - 72, 122, 50, 22), Color.FromArgb(79, 79, 79), hdrA, ContentAlignment.MiddleRight, false);
+                Skin.DrawTextAlpha(g, actTxt, SubFont, new Rectangle(ClientSize.Width - 86, 122, 64, 22), Color.FromArgb(79, 79, 79), BackColor, hdrA, ContentAlignment.MiddleRight, false);
             }
             int sysY = 144 + MacroCount * 36 + 14;
-            Skin.DrawTrackedTextAlpha(g, "SYSTEM", HeaderFont, 22, sysY, 22, secCol, hdrA, 0.6f);
+            Skin.DrawTrackedTextAlpha(g, "SYSTEM", HeaderFont, 22, sysY, 22, secCol, BackColor, hdrA, 0.6f);
         }
         float divA = Math.Max(0f, Math.Min(1f, (ct - 0.50f) * 2.0f));
         if (divA > 0.02f) {
@@ -2983,7 +3222,7 @@ public class SidebarAnimator {
             ApplyState(true);
             return;
         }
-        activeDurationMs = Math.Max(100.0, 250.0 * dist);
+        activeDurationMs = Math.Max(110.0, 260.0 * dist);
         running = true;
         sw.Restart();
         UiAnimator.FastSlide = true;
@@ -3002,11 +3241,9 @@ public class SidebarAnimator {
             return false;
         }
         double u = Math.Min(1.0, sw.Elapsed.TotalMilliseconds / activeDurationMs);
-        float eased = (float)(1.0 - Math.Pow(1.0 - u, 3.2)); // snappy ease-out with smooth deceleration
+        float eased = (float)(1.0 - Math.Pow(1.0 - u, 3.5)); // silky ease-out curve with smooth deceleration to rest
         curT = startT + (targetT - startT) * eased;
-        int targetW = targetT >= 0.5f ? 58 : 228;
-        int curW = (int)Math.Round(228.0 + (58.0 - 228.0) * curT);
-        bool finishing = (u >= 1.0 || (curW == targetW && Math.Abs(targetT - curT) < 0.004f));
+        bool finishing = (u >= 1.0);
         if (finishing) {
             curT = targetT;
             running = false;
@@ -3017,8 +3254,7 @@ public class SidebarAnimator {
             UiAnimator.FireFastSlideEnded();
         }
         if (dirty) {
-            Control top = sidebar.FindForm();
-            Control host = top != null ? top : (sidebar.Parent != null ? sidebar.Parent : (Control)sidebar);
+            Control host = sidebar.Parent != null ? sidebar.Parent : (Control)sidebar;
             UiAnimator.FlushPaint(host.Handle);
         }
         return running;
@@ -3033,7 +3269,7 @@ public class SidebarAnimator {
         float ct = curT;
         bool halfCollapsed = ct >= 0.5f;
         int newW = (int)Math.Round(228.0 + (58.0 - 228.0) * ct);
-        if (!force && newW == lastW && Math.Abs(ct - lastCt) < 0.002f) return false;
+        if (!force && newW == lastW && Math.Abs(ct - lastCt) < 0.0005f) return false;
 
         navHost.CollapseT = ct;
         if (tglLock != null) { tglLock.CollapseT = ct; tglLock.Collapsed = halfCollapsed; }
@@ -3128,7 +3364,7 @@ public class BorderPanel : Panel {
         Graphics g = e.Graphics;
         g.Clear(BackColor);
         if (!string.IsNullOrEmpty(TrackedTitle) && TitleFont != null && TitleColor.A > 0) {
-            Skin.DrawTrackedText(g, TrackedTitle, TitleFont, 0, 0, TitleHeight, TitleColor, TitleTracking);
+            Skin.DrawTrackedText(g, TrackedTitle, TitleFont, 0, 0, TitleHeight, TitleColor, BackColor, TitleTracking);
         }
         if (DotColor.A > 0) {
             SmoothingMode prev = g.SmoothingMode;
@@ -3162,9 +3398,9 @@ public class TilePreviewHeaderPanel : Panel {
         g.Clear(BackColor);
         Font tf = TitleFont != null ? TitleFont : Font;
         Font sf = SubFont != null ? SubFont : Font;
-        int endX = Skin.DrawTrackedText(g, "SCREEN TILE PREVIEW", tf, 0, 0, Height, Color.FromArgb(112, 112, 112), 0.4f);
+        int endX = Skin.DrawTrackedText(g, "SCREEN TILE PREVIEW", tf, 0, 0, Height, Color.FromArgb(132, 138, 148), BackColor, 0.4f);
         string dotTxt = "\u00B7 " + (ScreenText ?? "");
-        Skin.DrawText(g, dotTxt, sf, new Rectangle(endX + 4, 0, Math.Max(10, Width - endX - 4), Height), Color.FromArgb(95, 95, 95), ContentAlignment.MiddleLeft, true);
+        Skin.DrawText(g, dotTxt, sf, new Rectangle(endX + 4, 0, Math.Max(10, Width - endX - 4), Height), Color.FromArgb(115, 120, 130), BackColor, ContentAlignment.MiddleLeft, true);
     }
 }
 
@@ -3187,9 +3423,9 @@ public class ClientsEmptyPanel : Panel {
         int w3 = Skin.MeasureWidth(g, p3, rf);
         int x = (Width - (w1 + w2 + w3)) / 2;
         int y = 42;
-        Skin.DrawText(g, p1, rf, new Rectangle(x, y, w1 + 4, 22), Color.FromArgb(102, 102, 102), ContentAlignment.MiddleLeft, false); x += w1;
-        Skin.DrawText(g, p2, sf, new Rectangle(x, y, w2 + 4, 22), Color.FromArgb(237, 237, 237), ContentAlignment.MiddleLeft, false); x += w2;
-        Skin.DrawText(g, p3, rf, new Rectangle(x, y, w3 + 4, 22), Color.FromArgb(102, 102, 102), ContentAlignment.MiddleLeft, false);
+        Skin.DrawText(g, p1, rf, new Rectangle(x, y, w1 + 4, 22), Color.FromArgb(115, 120, 130), BackColor, ContentAlignment.MiddleLeft, false); x += w1;
+        Skin.DrawText(g, p2, sf, new Rectangle(x, y, w2 + 4, 22), Color.FromArgb(200, 204, 212), BackColor, ContentAlignment.MiddleLeft, false); x += w2;
+        Skin.DrawText(g, p3, rf, new Rectangle(x, y, w3 + 4, 22), Color.FromArgb(115, 120, 130), BackColor, ContentAlignment.MiddleLeft, false);
     }
 }
 
@@ -3214,7 +3450,8 @@ public class MacroTableLayout {
         if (bound || RowsHost == null) return;
         bound = true;
         RowsHost.Resize += delegate { Apply(); };
-        UiAnimator.FastSlideEnded += delegate { Apply(); };
+        RowsHost.VisibleChanged += delegate { if (RowsHost.Visible) Apply(); };
+        UiAnimator.FastSlideEnded += delegate { if (RowsHost.Visible) Apply(); };
     }
 
     static void SetBoundsIfChanged(Control ctrl, int x, int y, int w, int h) {
@@ -3232,7 +3469,7 @@ public class MacroTableLayout {
     }
 
     public void Apply() {
-        if (HeaderPanel == null || HeaderPanel.IsDisposed || RowsHost == null || RowsHost.IsDisposed) return;
+        if (HeaderPanel == null || HeaderPanel.IsDisposed || RowsHost == null || RowsHost.IsDisposed || !RowsHost.Visible) return;
         int w = Math.Max(200, RowsHost.ClientSize.Width);
         int c1 = 0;
         int w1 = (int)Math.Floor(w * 0.25);
@@ -3287,7 +3524,8 @@ public class SettingsHostPanel : Panel {
     bool applying;
 
     public SettingsHostPanel() {
-        UiAnimator.FastSlideEnded += delegate { if (!IsDisposed) ApplyLayout(); };
+        UiAnimator.FastSlideEnded += delegate { if (!IsDisposed && Visible) ApplyLayout(); };
+        VisibleChanged += delegate { if (!IsDisposed && Visible) ApplyLayout(); };
     }
 
     protected override void OnLayout(LayoutEventArgs levent) {
@@ -3296,7 +3534,7 @@ public class SettingsHostPanel : Panel {
     }
 
     public void ApplyLayout() {
-        if (applying || IsDisposed) return;
+        if (applying || IsDisposed || !Visible) return;
         applying = true;
         SuspendLayout();
         try {
@@ -3602,16 +3840,17 @@ public class DarkDropdownPopup : Form {
                 int bx = rightEnd - bw;
                 int by = y + (rowH - bh) / 2;
                 Color badgeBg = isSel ? Color.FromArgb(46, 46, 46) : (isHov ? Color.FromArgb(36, 36, 36) : Color.FromArgb(24, 24, 24));
-                Color badgeFg = isSel ? Color.White : (isHov ? Color.FromArgb(204, 204, 204) : Color.FromArgb(142, 142, 142));
+                Color badgeFg = isSel ? Color.FromArgb(212, 216, 224) : (isHov ? Color.FromArgb(200, 204, 212) : Color.FromArgb(143, 149, 160));
                 using (var bp = RoundRect(bx, by, bw, bh, 4))
                 using (var bbr = new SolidBrush(badgeBg)) g.FillPath(bbr, bp);
-                Skin.DrawText(g, tags[i], fontTag, new Rectangle(bx, by, bw, bh), badgeFg, ContentAlignment.MiddleCenter, false);
+                Skin.DrawText(g, tags[i], fontTag, new Rectangle(bx, by, bw, bh), badgeFg, badgeBg, ContentAlignment.MiddleCenter, false);
                 rightEnd = bx - 8;
             }
 
-            Color fg = isSel ? Color.White : (isHov ? Color.White : Color.FromArgb(168, 168, 168));
+            Color fg = isSel ? Color.FromArgb(212, 216, 224) : (isHov ? Color.FromArgb(212, 216, 224) : Color.FromArgb(165, 170, 180));
+            Color rowBg = isSel ? Color.FromArgb(26, 26, 26) : (isHov && hoverAlpha >= 0.98f ? Color.FromArgb(30, 30, 30) : (hoverAlpha <= 0.02f ? Color.FromArgb(17, 17, 17) : Color.Transparent));
             Rectangle tr = new Rectangle(rx + 10, y, Math.Max(20, rightEnd - (rx + 10)), rowH);
-            Skin.DrawText(g, lefts[i], fontBold, tr, fg, ContentAlignment.MiddleLeft, true);
+            Skin.DrawText(g, lefts[i], fontBold, tr, fg, rowBg, ContentAlignment.MiddleLeft, true);
         }
         g.ResetClip();
 
@@ -3798,18 +4037,20 @@ public class DarkActionMenuPopup : Form {
             int y = pad + i * (rowH + gap);
             bool isHov = (i == hoverIndex);
             bool isDng = (danger != null && i < danger.Length && danger[i]);
+            Color rowBg = Color.FromArgb(17, 17, 17);
             if (isHov) {
                 Color hc = isDng ? Color.FromArgb(38, 22, 25) : Color.FromArgb(30, 30, 30);
+                rowBg = hc;
                 using (var hp = RoundRect(pad, y, ClientSize.Width - pad * 2, rowH, 4))
                 using (var hbr = new SolidBrush(hc)) g.FillPath(hbr, hp);
             }
-            Color fg = isDng ? Color.FromArgb(224, 128, 138) : (isHov ? Color.White : Color.FromArgb(237, 237, 237));
+            Color fg = isDng ? Color.FromArgb(224, 128, 138) : (isHov ? Color.FromArgb(212, 216, 224) : Color.FromArgb(200, 204, 212));
             int tx = pad + 10;
             if (icons != null && i < icons.Length && !string.IsNullOrEmpty(icons[i])) {
                 DrawPathIcon(g, icons[i], fg, tx, y + (rowH - 14f) / 2f, 14f);
                 tx += 22;
             }
-            Skin.DrawText(g, labels[i], fontBold, new Rectangle(tx, y, Math.Max(10, ClientSize.Width - tx - 8), rowH), fg, ContentAlignment.MiddleLeft, false);
+            Skin.DrawText(g, labels[i], fontBold, new Rectangle(tx, y, Math.Max(10, ClientSize.Width - tx - 8), rowH), fg, rowBg, ContentAlignment.MiddleLeft, false);
         }
         if (!dwmBorder) {
             using (var pen = new Pen(Color.FromArgb(42, 42, 42), 1f))
@@ -3835,6 +4076,7 @@ public class DarkActionMenuPopup : Form {
 }
 '@
 }
+if ($script:HasBundledInter) { [Skin]::RegisterFontDir($script:FontDir) }
 
 # Symbols (exact Lucide 24x24 paths matching prototype). Name = @(path, filled, strokeWidth)
 $script:Icons = @{
@@ -3923,7 +4165,7 @@ function Show-DarkMenu($anchor, $labels, $current) {
 function New-ChoiceButton($data, [bool]$inputVariant = $false) {
     $b = New-Object SmoothDropdownButton
     $b.Tag = $data; $b.IsInputVariant = $inputVariant
-    $b.Font = $script:F.Semi12; $b.TagFont = $script:F.Reg11
+    $b.Font = $script:F.Med12; $b.TagFont = $script:F.Reg11
     $b.Height = 26; $b.Margin = New-Object System.Windows.Forms.Padding(0)
     $b
 }
@@ -3931,7 +4173,7 @@ function New-ChoiceButton($data, [bool]$inputVariant = $false) {
 # Multi-instance footer button (Fix A: flat borderless hoverable row).
 function New-LockButton {
     $b = New-Object MultiLockFooterButton
-    $b.Text = 'Multi-instance'; $b.Font = $script:F.Semi12; $b.StatusFont = $script:F.Reg12
+    $b.Text = 'Multi-instance'; $b.Font = $script:F.Med12; $b.StatusFont = $script:F.Reg12
     $b.Size = New-Object System.Drawing.Size(208, 28); $b.Margin = New-Object System.Windows.Forms.Padding(0)
     $b
 }
@@ -4220,8 +4462,8 @@ function New-Button($text) {
 # Smooth animated toggle switch (compiled C# SmoothToggle for zero flicker and 60fps slide).
 function New-Toggle($text, $checked) {
     $c = New-Object SmoothToggle
-    $c.Text = $text; $c.Font = $script:F.Semi12; $c.ForeColor = $script:C.Fg; $c.Checked = $checked
-    $tw = if ($text) { [Skin]::MeasureWidth($text, $script:F.Semi12) } else { 0 }
+    $c.Text = $text; $c.Font = $script:F.Med12; $c.ForeColor = $script:C.Fg; $c.Checked = $checked
+    $tw = if ($text) { [Skin]::MeasureWidth($text, $script:F.Med12) } else { 0 }
     $c.Size = New-Object System.Drawing.Size($(if ($text) { 42 + $tw + 4 } else { 34 }), 22)
     $c.Margin = New-Object System.Windows.Forms.Padding(0)
     $c
@@ -4266,7 +4508,7 @@ function New-CardHead($title, $controls) {
     $h = New-Object System.Windows.Forms.Panel
     $h.Dock = 'Top'; $h.Height = 40; $h.BackColor = $script:C.Panel
     $left = New-Flow; $left.Dock = 'Fill'; $left.Padding = New-Object System.Windows.Forms.Padding(9, 2, 0, 0)
-    $t = New-Label $title $false; $t.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 11)
+    $t = New-Label $title $false; $t.Font = $script:F.Semi12
     $note = New-Label '' $true; $note.Margin = New-Object System.Windows.Forms.Padding(4, 9, 0, 0)
     $left.Controls.AddRange(@($t, $note))
     $h.Controls.Add($left)
@@ -4337,7 +4579,7 @@ function New-InputBox($control, $y) {
     $box = New-Object SmoothInputBox
     $box.Location = New-Object System.Drawing.Point(20, $y); $box.Size = New-Object System.Drawing.Size(380, 34)
     $box.BackColor = $script:C.Panel
-    $control.Font = $script:F.Semi12; $control.ForeColor = $script:C.Fg; $control.BackColor = (RGB '#0a0a0a')
+    $control.Font = $script:F.Med12; $control.ForeColor = $script:C.Fg; $control.BackColor = (RGB '#090a0c')
     $control.Location = New-Object System.Drawing.Point(12, 9); $control.Width = 356
     $box.Bind($control)
     $box
@@ -4347,7 +4589,7 @@ function New-InputBox($control, $y) {
 function New-Picker($combo, $y) {
     $b = New-Object SmoothDropdownButton
     $b.Tag = $combo; $b.IsInputVariant = $true
-    $b.Font = $script:F.Semi12; $b.TagFont = $script:F.Reg11
+    $b.Font = $script:F.Med12; $b.TagFont = $script:F.Reg11
     $b.PlaceholderText = 'Pick a profile'
     $b.Location = New-Object System.Drawing.Point(20, $y); $b.Size = New-Object System.Drawing.Size(184, 34)
     $combo.Add_SelectedIndexChanged({
@@ -4428,10 +4670,10 @@ function Show-AccountDialog($acct) {
 
     # Tabs (no horizontal line between title and tabs; full-width hairline at y=80)
     $tabGen = New-Object SubTabButton
-    $tabGen.Text = 'General'; $tabGen.Font = $script:F.Semi12; $tabGen.IsActive = $true; $tabGen.Height = 36
+    $tabGen.Text = 'General'; $tabGen.Font = $script:F.Med12; $tabGen.IsActive = $true; $tabGen.Height = 36
     $tabGen.FitWidth(); $tabGen.Location = New-Object System.Drawing.Point(20, 44)
     $tabLaunch = New-Object SubTabButton
-    $tabLaunch.Text = 'Launch'; $tabLaunch.Font = $script:F.Semi12; $tabLaunch.IsActive = $false; $tabLaunch.Height = 36
+    $tabLaunch.Text = 'Launch'; $tabLaunch.Font = $script:F.Med12; $tabLaunch.IsActive = $false; $tabLaunch.Height = 36
     $tabLaunch.FitWidth(); $tabLaunch.Location = New-Object System.Drawing.Point((20 + $tabGen.Width + 20), 44)
     $f.Controls.AddRange(@($tabGen, $tabLaunch))
 
@@ -4443,7 +4685,7 @@ function Show-AccountDialog($acct) {
     function Add-DlgLbl($parent, $text, $xPos, $yPos) {
         $l = New-At (New-Label $text $true) $xPos ($yPos - 3)
         $l.Font = $script:F.Reg12
-        $l.ForeColor = RGB '#8e8e8e'; $l.Margin = New-Object System.Windows.Forms.Padding(0)
+        $l.ForeColor = $script:C.Muted; $l.Margin = New-Object System.Windows.Forms.Padding(0)
         $parent.Controls.Add($l)
     }
 
@@ -4493,7 +4735,7 @@ function Show-AccountDialog($acct) {
         $chk.Text = ''; $chk.Checked = $checked; $chk.Size = New-Object System.Drawing.Size(34, 22)
         $chk.Location = New-Object System.Drawing.Point(366, $yPos)
         $lbl = New-At (New-Label $labelText $false) 20 ($yPos + 3)
-        $lbl.Font = $script:F.Semi12; $lbl.Cursor = 'Hand'; $lbl.Tag = $chk; $lbl.Margin = New-Object System.Windows.Forms.Padding(0)
+        $lbl.Font = $script:F.Med12; $lbl.Cursor = 'Hand'; $lbl.Tag = $chk; $lbl.Margin = New-Object System.Windows.Forms.Padding(0)
         $lbl.Add_Click({ param($s, $e) $s.Tag.Checked = -not $s.Tag.Checked })
         $parent.Controls.AddRange(@($lbl, $chk))
         $chk
@@ -4552,14 +4794,14 @@ function Show-AccountDialog($acct) {
     $cancel.Text = 'Dismiss'; $cancel.Font = $script:F.Semi12; $cancel.AutoSize = $false
     $cancel.Size = New-Object System.Drawing.Size(78, 30)
     $cancel.Location = New-Object System.Drawing.Point(246, 329); $cancel.DialogResult = 'Cancel'
-    $cancel.BackColor = (RGB '#1b1b1b'); $cancel.ForeColor = (RGB '#ededed')
-    $cancel.BorderColor = (RGB '#282828'); $cancel.HoverBorderColor = (RGB '#3a3a3a'); $cancel.CornerRadius = 6
+    $cancel.BackColor = $script:C.Btn; $cancel.ForeColor = $script:C.Fg
+    $cancel.BorderColor = $script:C.Line; $cancel.HoverBorderColor = (RGB '#3a3e48'); $cancel.CornerRadius = 6
 
     $ok = New-Object SmoothTextButton
     $ok.Text = 'Save'; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
     $ok.Size = New-Object System.Drawing.Size(68, 30)
     $ok.Location = New-Object System.Drawing.Point(332, 329)
-    $ok.BackColor = [System.Drawing.Color]::White; $ok.ForeColor = [System.Drawing.Color]::Black
+    $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::Black
     $ok.CornerRadius = 6
     $f.Controls.AddRange(@($cancel, $ok)); $f.CancelButton = $cancel
 
@@ -4922,9 +5164,6 @@ function Update-Tick {
     if ($script:lblClientsEmpty -and -not $script:lblClientsEmpty.IsDisposed) {
         $script:lblClientsEmpty.Visible = ($sortedProcs.Count -eq 0)
     }
-    if ($script:btnApplyTile -and -not $script:btnApplyTile.IsDisposed) {
-        $script:btnApplyTile.Enabled = ($sortedProcs.Count -gt 0)
-    }
     Update-ClientActionButtons
 
     Update-AccountList $procs
@@ -5056,13 +5295,6 @@ function Update-BossTimers {
 # ---------------------------------------------------------------- UI helpers for sidebar shell
 function Update-Telemetry($procs) {
     $n = if ($null -ne $procs) { @($procs).Count } else { [int]$script:LastProcCount }
-    $mb = [int]$script:LastRamMb
-    if ($script:acctRunningBar -and -not $script:acctRunningBar.IsDisposed) {
-        $script:acctRunningBar.Visible = ($n -gt 0)
-        if ($n -gt 0 -and $script:pnlRunningSummary) {
-            $script:pnlRunningSummary.Invalidate()
-        }
-    }
     if ($script:btnAcctStopAll -and -not $script:btnAcctStopAll.IsDisposed) { $script:btnAcctStopAll.Enabled = ($n -gt 0 -or $script:Queue.Count -gt 0 -or $script:Pending.Count -gt 0 -or $script:Due.Count -gt 0) }
     if ($script:btnClientCloseAll -and -not $script:btnClientCloseAll.IsDisposed) { $script:btnClientCloseAll.Enabled = ($n -gt 0) }
 }
@@ -5195,11 +5427,15 @@ function Set-SidebarCollapsed([bool]$collapsed) {
 
     $tip = if ($collapsed) { 'Expand sidebar' } else { 'Collapse sidebar' }
     $script:btnCollapse.AccessibleName = $tip
-    $script:Tips.SetToolTip($script:btnCollapse, $tip)
-
-    foreach ($k in @($script:NavButtons.Keys)) {
-        $b = $script:NavButtons[$k]
-        $script:Tips.SetToolTip($b, $(if ($collapsed) { [string]$b.AccessibleName } else { '' }))
+    if ($script:Tips) {
+        $script:Tips.Hide($script:btnCollapse)
+        $script:Tips.Active = $false
+        $script:Tips.SetToolTip($script:btnCollapse, $tip)
+        foreach ($k in @($script:NavButtons.Keys)) {
+            $b = $script:NavButtons[$k]
+            $script:Tips.SetToolTip($b, $(if ($collapsed) { [string]$b.AccessibleName } else { '' }))
+        }
+        $script:Tips.Active = $true
     }
 
     if ($script:sidebarAnim) {
@@ -5261,12 +5497,12 @@ function Rebuild-MacroRows([bool]$force) {
         $row = New-Object HoverRowPanel
         $row.SetBounds(0, $y, $w, 39)
         $row.BaseColor = $script:C.Bg
-        $row.HoverColor = RGB '#0d0d0d'
-        $row.BorderBottomColor = RGB '#141414'
+        $row.HoverColor = RGB '#101114'
+        $row.BorderBottomColor = RGB '#181a1e'
         $row.ShowBottomBorder = ($rowIdx -lt ($totalAccts - 1))
 
         $lblName = New-Object CrispLabel
-        $lblName.Font = $script:F.Semi12; $lblName.ForeColor = $script:C.Fg
+        $lblName.Font = $script:F.Med12; $lblName.ForeColor = $script:C.Fg
         $lblName.BackColor = $script:C.Bg; $lblName.TextAlign = 'MiddleLeft'; $lblName.AutoEllipsis = $true
         $lblName.UseMnemonic = $false; $lblName.Text = $a.Name
 
@@ -5380,7 +5616,7 @@ function Rebuild-MacroRows([bool]$force) {
     }
     if ($script:Accounts.Count -eq 0) {
         $empty = New-Object CrispLabel
-        $empty.BackColor = $script:C.Bg; $empty.ForeColor = RGB '#666666'; $empty.Font = $script:F.Reg12
+        $empty.BackColor = $script:C.Bg; $empty.ForeColor = $script:C.Dim; $empty.Font = $script:F.Reg12
         $empty.Text = 'No saved accounts.'
         $empty.SetBounds(0, 24, $w, 28); $empty.TextAlign = 'MiddleCenter'
         $hostPnl.Controls.Add($empty)
@@ -5482,7 +5718,7 @@ function Invoke-AccountRowAction([int]$rowIdx, [string]$action) {
 
 function New-GhostBtn($text, $icon, $primary = $false, $danger = $false) {
     $b = New-Object GhostActionButton
-    $b.Text = $text; $b.Font = $script:F.Semi12; $b.Height = 26
+    $b.Text = $text; $b.Font = $script:F.Med12; $b.Height = 26
     $b.IsPrimary = $primary; $b.IsDanger = $danger
     if ($icon -and $script:Icons.ContainsKey($icon)) {
         $ic = $script:Icons[$icon]
@@ -5523,9 +5759,9 @@ function Build-Form {
     $titleLeft.Add_Paint({ param($s, $e)
         $g = $e.Graphics
         $g.SmoothingMode = 'AntiAlias'
-        $g.FillEllipse([System.Drawing.Brushes]::White, 14, 10, 16, 16)
+        $g.FillEllipse((New-Object System.Drawing.SolidBrush $script:C.Accent), 14, 10, 16, 16)
         [Skin]::DrawText($g, 'M', $script:F.Bold10, (New-Object System.Drawing.Rectangle(14, 10, 16, 16)), [System.Drawing.Color]::Black, [System.Drawing.ContentAlignment]::MiddleCenter, $false)
-        [Skin]::DrawText($g, 'Multi Roblox Manager', $script:F.Semi12, (New-Object System.Drawing.Rectangle(40, 0, 300, ($s.Height - 1))), (RGB '#ededed'), [System.Drawing.ContentAlignment]::MiddleLeft, $false)
+        [Skin]::DrawText($g, 'Multi Roblox Manager', $script:F.Semi12, (New-Object System.Drawing.Rectangle(40, 0, 300, ($s.Height - 1))), $script:C.Fg, [System.Drawing.Color]::Black, [System.Drawing.ContentAlignment]::MiddleLeft, $false)
     })
 
     $titleRight = New-Flow; $titleRight.Dock = 'Right'; $titleRight.AutoSize = $true; $titleRight.AutoSizeMode = 'GrowAndShrink'
@@ -5558,11 +5794,11 @@ function Build-Form {
     $topLeft.Dock = 'Left'; $topLeft.AutoSize = $true; $topLeft.WrapContents = $false; $topLeft.BackColor = $script:C.Bg
     $topLeft.Padding = New-Object System.Windows.Forms.Padding(0, 13, 0, 0)
     $script:lblPageTitle = New-Object CrispLabel
-    $script:lblPageTitle.AutoFit = $true; $script:lblPageTitle.BackColor = $script:C.Bg; $script:lblPageTitle.ForeColor = $script:C.Fg
+    $script:lblPageTitle.AutoFit = $true; $script:lblPageTitle.BackColor = $script:C.Bg; $script:lblPageTitle.ForeColor = $script:C.FgStrong
     $script:lblPageTitle.Font = $script:F.Semi14; $script:lblPageTitle.Height = 24; $script:lblPageTitle.Text = 'Accounts'
     $script:lblPageTitle.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
     $script:lblPageCount = New-Object CrispLabel
-    $script:lblPageCount.AutoFit = $true; $script:lblPageCount.BackColor = $script:C.Bg; $script:lblPageCount.ForeColor = RGB '#6e6e6e'
+    $script:lblPageCount.AutoFit = $true; $script:lblPageCount.BackColor = $script:C.Bg; $script:lblPageCount.ForeColor = $script:C.Dim
     $script:lblPageCount.Font = $script:F.Reg12; $script:lblPageCount.Height = 22; $script:lblPageCount.Text = '0 saved'
     $script:lblPageCount.Margin = New-Object System.Windows.Forms.Padding(0, 2, 4, 0)
     $script:lblSaved = New-Object CrispLabel
@@ -5661,13 +5897,14 @@ function Build-Form {
     $script:btnCollapse.Size = New-Object System.Drawing.Size(24, 24)
     $script:btnCollapse.AccessibleName = 'Collapse sidebar'
     $script:Tips.SetToolTip($script:btnCollapse, 'Collapse sidebar')
+    $script:btnCollapse.Add_MouseDown({ if ($script:Tips) { $script:Tips.Hide($script:btnCollapse) } })
     $script:btnCollapse.Add_Click({ Set-SidebarCollapsed (-not $script:SidebarCollapsed) })
 
     function New-NavBtn($id, $label, $iconKey, [bool]$isMacro = $false, [bool]$greenBadge = $false) {
         $ic = $script:Icons[$iconKey]
         $b = New-Object SidebarNavButton
         $b.LabelText = $label; $b.IconData = $ic[0]; $b.IconFilled = [bool]$ic[1]
-        $b.Font = $script:F.Semi12; $b.BadgeFont = $script:F.Reg12
+        $b.Font = $script:F.Med12; $b.BadgeFont = $script:F.Reg12
         $b.Tag = $id; $b.IsMacro = $isMacro; $b.GreenBadge = $greenBadge
         $b.AccessibleName = $label
         if ($script:SidebarCollapsed) { $script:Tips.SetToolTip($b, $label) }
@@ -5715,56 +5952,28 @@ function Build-Form {
     $script:lvAccts = New-DarkList @(@('Account', 155), @('Browser / profile', 190), @('FPS / Delay', 120), @('Core options', 175), @('Status', 165), @('Actions', 92)) -1 38
     [Skin]::AttachProportionalColumns($script:lvAccts, ([float[]]@(0.20, 0.26, 0.16, 0.19, 0.19)), ([int[]]@(88, 112, 80, 84, 76)), 92)
     $onAcctAction = [Action[int, string]]{ param($idx, $act) Invoke-AccountRowAction $idx $act }
-    [Skin]::AttachAccounts($script:lvAccts, $script:F.Reg12, $script:F.Semi12, $onAcctAction)
+    [Skin]::AttachAccounts($script:lvAccts, $script:F.Reg12, $script:F.Med12, $onAcctAction)
     $hdrLvAccts = New-Object DarkListHeader($script:lvAccts)
-    $hdrLvAccts.Font = $script:F.Semi12; $hdrLvAccts.RightAlignLast = $true
+    $hdrLvAccts.Font = $script:F.Semi11; $hdrLvAccts.RightAlignLast = $true
 
     $script:lblAcctsEmpty = New-Object CrispLabel
-    $script:lblAcctsEmpty.BackColor = $script:C.Bg; $script:lblAcctsEmpty.Text = 'No saved accounts.'; $script:lblAcctsEmpty.ForeColor = RGB '#666666'; $script:lblAcctsEmpty.Font = $script:F.Reg12
+    $script:lblAcctsEmpty.BackColor = $script:C.Bg; $script:lblAcctsEmpty.Text = 'No saved accounts.'; $script:lblAcctsEmpty.ForeColor = $script:C.Dim; $script:lblAcctsEmpty.Font = $script:F.Reg12
     $script:lblAcctsEmpty.Dock = 'Fill'; $script:lblAcctsEmpty.TextAlign = 'MiddleCenter'; $script:lblAcctsEmpty.Visible = $false
     $acctScrollHolder = New-SlimScroll $script:lvAccts 0
     $acctScrollHolder.Controls.Add($script:lblAcctsEmpty); $script:lblAcctsEmpty.BringToFront()
 
-    # Running-clients footer bar (shown only when >= 1 client runs)
-    $script:acctRunningBar = New-Object BorderPanel
-    $script:acctRunningBar.Dock = 'Bottom'; $script:acctRunningBar.Height = 46; $script:acctRunningBar.BackColor = $script:C.Bg; $script:acctRunningBar.Visible = $false
-    $script:acctRunningBar.TopLine = RGB '#181818'; $script:acctRunningBar.DotColor = RGB '#86b89c'; $script:acctRunningBar.DotY = 19
-    $script:pnlRunningSummary = New-Object System.Windows.Forms.Panel
-    $script:pnlRunningSummary.Location = New-Object System.Drawing.Point(16, 12); $script:pnlRunningSummary.Size = New-Object System.Drawing.Size(340, 22); $script:pnlRunningSummary.BackColor = $script:C.Bg
-    Enable-DoubleBuffer $script:pnlRunningSummary
-    $script:pnlRunningSummary.Add_Paint({ param($s, $e)
-        $g = $e.Graphics; $g.Clear($script:C.Bg)
-        $n = [int]$script:LastProcCount; $mb = [int]$script:LastRamMb
-        $p1 = "$n running"
-        $p2 = ' ' + [string][char]0x00B7 + " $mb MB total"
-        $w1 = [Skin]::MeasureWidth($g, $p1, $script:F.Semi12)
-        [Skin]::DrawText($g, $p1, $script:F.Semi12, (New-Object System.Drawing.Rectangle(0, 0, ($w1 + 4), $s.Height)), $script:C.Fg, [System.Drawing.ContentAlignment]::MiddleLeft, $false)
-        [Skin]::DrawText($g, $p2, $script:F.Reg12, (New-Object System.Drawing.Rectangle(($w1 + 4), 0, 240, $s.Height)), (RGB '#707070'), [System.Drawing.ContentAlignment]::MiddleLeft, $false)
-    })
-    $runRight = New-Object System.Windows.Forms.FlowLayoutPanel
-    $runRight.Dock = 'Right'; $runRight.AutoSize = $true; $runRight.WrapContents = $false; $runRight.BackColor = $script:C.Bg
-    $runRight.Padding = New-Object System.Windows.Forms.Padding(0, 10, 0, 0)
-    $bTileQuick = New-GhostBtn 'Tile now' 'tile' $false $false
-    $bGoClients = New-GhostBtn 'Clients & Windows' 'arrow-right' $false $false
-    $bGoClients.IconOnRight = $true; $bGoClients.FitWidth()
-    $bTileQuick.Add_Click({ try { [void](Invoke-Tile) } catch { Write-Log $_.Exception.Message } })
-    $bGoClients.Add_Click({ Set-ActivePage 'clients' })
-    $runRight.Controls.AddRange(@($bTileQuick, $bGoClients))
-    $script:acctRunningBar.Controls.AddRange(@($script:pnlRunningSummary, $runRight))
-
     $pgAccts.Controls.Add($acctScrollHolder)
     $pgAccts.Controls.Add($hdrLvAccts)
-    $pgAccts.Controls.Add($script:acctRunningBar)
 
     # ---------------- PAGE 2: CLIENTS & WINDOWS ----------------
     $pgClients = New-Object System.Windows.Forms.Panel; $pgClients.Dock = 'Fill'; $pgClients.BackColor = $script:C.Bg
     $pgClients.Padding = New-Object System.Windows.Forms.Padding(24, 16, 24, 16)
     $script:lvClients = New-DarkList @(@('PID', 75), @('Account', 145), @('Uptime', 85), @('RAM', 90), @('Priority', 105), @('Window', 180), @('Status', 200)) -1 38
     [Skin]::AttachProportionalColumns($script:lvClients, ([float[]]@(0.09, 0.18, 0.11, 0.11, 0.13, 0.20, 0.18)), ([int[]]@(60, 105, 70, 74, 88, 105, 90)), 0)
-    [Skin]::AttachClients($script:lvClients, $script:F.Reg12, $script:F.Semi12)
+    [Skin]::AttachClients($script:lvClients, $script:F.Reg12, $script:F.Med12)
     $script:lvClients.Add_SelectedIndexChanged({ Update-ClientActionButtons })
     $hdrLvClients = New-Object DarkListHeader($script:lvClients)
-    $hdrLvClients.Font = $script:F.Semi12
+    $hdrLvClients.Font = $script:F.Semi11
 
     $script:lblClientsEmpty = New-Object ClientsEmptyPanel
     $script:lblClientsEmpty.Dock = 'Fill'; $script:lblClientsEmpty.BackColor = $script:C.Bg; $script:lblClientsEmpty.Visible = $true
@@ -5780,10 +5989,6 @@ function Build-Form {
     $prevHead.TitleFont = $script:F.Semi12; $prevHead.SubFont = $script:F.Reg12
     $prevHead.ScreenText = if ($script:cmbScreen.SelectedItem) { [string]$script:cmbScreen.SelectedItem } else { '' }
     $script:prevHeadBar = $prevHead
-    $script:btnApplyTile = New-GhostBtn 'Apply tile' 'tile' $false $false
-    $script:btnApplyTile.Dock = 'Right'; $script:btnApplyTile.Enabled = $false
-    $script:btnApplyTile.Add_Click({ try { [void](Invoke-Tile) } catch { Write-Log $_.Exception.Message } })
-    $prevHead.Controls.Add($script:btnApplyTile)
     $script:tilePreview = New-Object TilePreviewPanel
     $script:tilePreview.Dock = 'Fill'; $script:tilePreview.NameFont = $script:F.Semi12; $script:tilePreview.SubFont = $script:F.Reg12
     $previewWrap.Controls.Add($script:tilePreview); $previewWrap.Controls.Add($prevHead)
@@ -5800,13 +6005,13 @@ function Build-Form {
     $subBar.Dock = 'Top'; $subBar.Height = 40; $subBar.BackColor = $script:C.Bg
     $subBar.BottomLine = RGB '#1c1c1c'; $subBar.RightPinY = 8
     $script:tabBoss = New-Object SubTabButton
-    $script:tabBoss.Text = 'Boss Rush'; $script:tabBoss.Font = $script:F.Semi12; $script:tabBoss.ShowDot = $true; $script:tabBoss.IsActive = $true; $script:tabBoss.Height = 39
+    $script:tabBoss.Text = 'Boss Rush'; $script:tabBoss.Font = $script:F.Med12; $script:tabBoss.ShowDot = $true; $script:tabBoss.IsActive = $true; $script:tabBoss.Height = 39
     $script:tabBoss.FitWidth(); $script:tabBoss.Location = New-Object System.Drawing.Point(0, 0)
     $script:tabFeed = New-Object SubTabButton
-    $script:tabFeed.Text = 'Auto Feed'; $script:tabFeed.Font = $script:F.Semi12; $script:tabFeed.ShowDot = $true; $script:tabFeed.IsActive = $false; $script:tabFeed.Height = 39
+    $script:tabFeed.Text = 'Auto Feed'; $script:tabFeed.Font = $script:F.Med12; $script:tabFeed.ShowDot = $true; $script:tabFeed.IsActive = $false; $script:tabFeed.Height = 39
     $script:tabFeed.FitWidth(); $script:tabFeed.Location = New-Object System.Drawing.Point(($script:tabBoss.Width + 20), 0)
     $script:tabPixelmas = New-Object SubTabButton
-    $script:tabPixelmas.Text = 'Pixelmas'; $script:tabPixelmas.Font = $script:F.Semi12; $script:tabPixelmas.ShowDot = $true; $script:tabPixelmas.IsActive = $false; $script:tabPixelmas.Height = 39
+    $script:tabPixelmas.Text = 'Pixelmas'; $script:tabPixelmas.Font = $script:F.Med12; $script:tabPixelmas.ShowDot = $true; $script:tabPixelmas.IsActive = $false; $script:tabPixelmas.Height = 39
     $script:tabPixelmas.FitWidth(); $script:tabPixelmas.Location = New-Object System.Drawing.Point(($script:tabFeed.Right + 20), 0)
     $script:tabBoss.Add_Click({ Set-AplSubTab 'bossrush' })
     $script:tabFeed.Add_Click({ Set-AplSubTab 'autofeed' })
@@ -5838,12 +6043,12 @@ function Build-Form {
 
     $macroHeader = New-Object BorderPanel
     $macroHeader.Dock = 'Top'; $macroHeader.Height = 33; $macroHeader.BackColor = $script:C.Bg
-    $macroHeader.BottomLine = RGB '#1f1f1f'
+    $macroHeader.BottomLine = $script:C.Line
     $script:macroTableHeader = $macroHeader
     $script:macroHeaderLabels = @()
     for ($i = 0; $i -lt 4; $i++) {
         $hl = New-Object CrispLabel
-        $hl.ForeColor = RGB '#707070'; $hl.Font = $script:F.Semi12; $hl.BackColor = $script:C.Bg
+        $hl.ForeColor = $script:C.HeaderText; $hl.Font = $script:F.Semi11; $hl.BackColor = $script:C.Bg
         $hl.TextAlign = if ($i -eq 3) { 'MiddleRight' } else { 'MiddleLeft' }
         $macroHeader.Controls.Add($hl)
         $script:macroHeaderLabels += $hl
@@ -5873,11 +6078,11 @@ function Build-Form {
     $pgLogs = New-Object System.Windows.Forms.Panel; $pgLogs.Dock = 'Fill'; $pgLogs.BackColor = $script:C.Bg
     $pgLogs.Padding = New-Object System.Windows.Forms.Padding(24, 16, 24, 16)
     $script:lvLog = New-DarkList @(@('Time', 96), @('Source', 148), @('Message', 480)) 2 33
-    [Skin]::AttachLog($script:lvLog, $script:F.Reg12, $script:F.Semi12)
+    [Skin]::AttachLog($script:lvLog, $script:F.Reg12, $script:F.Med12)
     $hdrLvLog = New-Object DarkListHeader($script:lvLog)
-    $hdrLvLog.Font = $script:F.Semi12
+    $hdrLvLog.Font = $script:F.Semi11
     $script:lblLogEmpty = New-Object CrispLabel
-    $script:lblLogEmpty.BackColor = $script:C.Bg; $script:lblLogEmpty.Text = 'No entries.'; $script:lblLogEmpty.ForeColor = RGB '#5f5f5f'; $script:lblLogEmpty.Font = $script:F.Reg12
+    $script:lblLogEmpty.BackColor = $script:C.Bg; $script:lblLogEmpty.Text = 'No entries.'; $script:lblLogEmpty.ForeColor = $script:C.Dim; $script:lblLogEmpty.Font = $script:F.Reg12
     $script:lblLogEmpty.Dock = 'Fill'; $script:lblLogEmpty.TextAlign = 'MiddleCenter'; $script:lblLogEmpty.Visible = $false
     $logScrollHolder = New-SlimScroll $script:lvLog 0
     $logScrollHolder.Controls.Add($script:lblLogEmpty); $script:lblLogEmpty.BringToFront()
@@ -5895,19 +6100,19 @@ function Build-Form {
         $sec = New-Object BorderPanel
         $sec.SetBounds(0, $script:sy, 600, 26); $sec.BackColor = $script:C.Bg
         $sec.TrackedTitle = $title.ToUpperInvariant()
-        $sec.TitleFont = $script:F.Semi12; $sec.TitleColor = RGB '#707070'; $sec.TitleTracking = 0.4; $sec.TitleHeight = 22
-        $sec.BottomLine = RGB '#1f1f1f'
+        $sec.TitleFont = $script:F.Semi11; $sec.TitleColor = $script:C.HeaderText; $sec.TitleTracking = 0.4; $sec.TitleHeight = 22
+        $sec.BottomLine = $script:C.Line
         $sHost.Controls.Add($sec)
         $sHost.Sections.Add($sec)
         $script:sy += 26
     }
     function Add-SettingRow($labelText, $checked) {
         $row = New-Object HoverRowPanel
-        $row.SetBounds(0, $script:sy, 600, 44); $row.BaseColor = $script:C.Bg; $row.HoverColor = RGB '#0d0d0d'
-        $row.BorderBottomColor = RGB '#171717'; $row.HoverCornerRadius = 4
+        $row.SetBounds(0, $script:sy, 600, 44); $row.BaseColor = $script:C.Bg; $row.HoverColor = RGB '#101114'
+        $row.BorderBottomColor = RGB '#181a1e'; $row.HoverCornerRadius = 4
         $chk = New-Object SmoothToggle; $chk.Text = ''; $chk.Checked = $checked; $chk.Size = New-Object System.Drawing.Size(34, 22)
         $chk.Location = New-Object System.Drawing.Point(558, 11)
-        $lbl = New-Object CrispLabel; $lbl.BackColor = $script:C.Bg; $lbl.Font = $script:F.Semi12; $lbl.ForeColor = $script:C.Fg; $lbl.Text = $labelText
+        $lbl = New-Object CrispLabel; $lbl.BackColor = $script:C.Bg; $lbl.Font = $script:F.Med12; $lbl.ForeColor = $script:C.Fg; $lbl.Text = $labelText
         $lbl.SetBounds(8, 0, 520, 43); $lbl.TextAlign = 'MiddleLeft'; $lbl.Cursor = 'Hand'; $lbl.Tag = $chk
         $lbl.Add_Click({ param($s, $e) $s.Tag.Checked = -not $s.Tag.Checked })
         $row.Controls.AddRange(@($lbl, $chk))
@@ -5932,14 +6137,14 @@ function Build-Form {
 
     # Single-line Rejoin after disconnect row with inline Delay box + Max tries dropdown
     $rejoinRow = New-Object HoverRowPanel
-    $rejoinRow.SetBounds(0, $script:sy, 600, 46); $rejoinRow.BaseColor = $script:C.Bg; $rejoinRow.HoverColor = RGB '#0d0d0d'
-    $rejoinRow.BorderBottomColor = RGB '#171717'; $rejoinRow.HoverCornerRadius = 4
+    $rejoinRow.SetBounds(0, $script:sy, 600, 46); $rejoinRow.BaseColor = $script:C.Bg; $rejoinRow.HoverColor = RGB '#101114'
+    $rejoinRow.BorderBottomColor = RGB '#181a1e'; $rejoinRow.HoverCornerRadius = 4
 
     $script:chkRejoin = New-Object SmoothToggle; $script:chkRejoin.Text = ''; $script:chkRejoin.Checked = [bool]$script:Cfg.Rejoin
     $script:chkRejoin.Size = New-Object System.Drawing.Size(34, 22); $script:chkRejoin.Location = New-Object System.Drawing.Point(558, 12)
 
-    $lblRejoin = New-Object CrispLabel; $lblRejoin.BackColor = $script:C.Bg; $lblRejoin.Font = $script:F.Semi12; $lblRejoin.ForeColor = $script:C.Fg; $lblRejoin.Text = 'Rejoin after disconnect'
-    $lblRejoin.SetBounds(8, 0, 155, 45); $lblRejoin.TextAlign = 'MiddleLeft'; $lblRejoin.Cursor = 'Hand'; $lblRejoin.Tag = $script:chkRejoin
+    $lblRejoin = New-Object CrispLabel; $lblRejoin.BackColor = $script:C.Bg; $lblRejoin.Font = $script:F.Med12; $lblRejoin.ForeColor = $script:C.Fg; $lblRejoin.Text = 'Rejoin after disconnect'
+    $lblRejoin.SetBounds(8, 0, 172, 45); $lblRejoin.TextAlign = 'MiddleLeft'; $lblRejoin.Cursor = 'Hand'; $lblRejoin.Tag = $script:chkRejoin
     $lblRejoin.Add_Click({ param($s, $e) $s.Tag.Checked = -not $s.Tag.Checked })
 
     function New-Num($min, $max, $value, $width) {
@@ -5951,11 +6156,11 @@ function Build-Form {
     $script:numMax   = New-Num 1 50 ([int]$script:Cfg.MaxTries) 50
 
     $boxDelay = New-Object SmoothInputBox
-    $boxDelay.Location = New-Object System.Drawing.Point(172, 10); $boxDelay.Size = New-Object System.Drawing.Size(56, 26)
+    $boxDelay.Location = New-Object System.Drawing.Point(184, 10); $boxDelay.Size = New-Object System.Drawing.Size(56, 26)
     $boxDelay.BackColor = $script:C.Bg
     $script:txtDelayOpt = New-Object System.Windows.Forms.TextBox
     $script:txtDelayOpt.BorderStyle = 'None'; $script:txtDelayOpt.MaxLength = 3; $script:txtDelayOpt.TextAlign = 'Center'
-    $script:txtDelayOpt.Font = $script:F.Semi12; $script:txtDelayOpt.ForeColor = $script:C.Fg; $script:txtDelayOpt.BackColor = (RGB '#0a0a0a')
+    $script:txtDelayOpt.Font = $script:F.Med12; $script:txtDelayOpt.ForeColor = $script:C.Fg; $script:txtDelayOpt.BackColor = (RGB '#090a0c')
     $script:txtDelayOpt.Location = New-Object System.Drawing.Point(6, 5); $script:txtDelayOpt.Width = 44
     $script:txtDelayOpt.Text = [string][int]$script:numDelay.Value
     $script:txtDelayOpt.Add_KeyPress({ param($s, $e)
@@ -5976,17 +6181,17 @@ function Build-Form {
     $boxDelay.Bind($script:txtDelayOpt)
     $script:boxRejoinDelay = $boxDelay
 
-    $lblSec = New-Object CrispLabel; $lblSec.BackColor = $script:C.Bg; $lblSec.Font = $script:F.Reg12; $lblSec.ForeColor = RGB '#787878'; $lblSec.Text = 's'
-    $lblSec.SetBounds(234, 0, 14, 45); $lblSec.TextAlign = 'MiddleLeft'
+    $lblSec = New-Object CrispLabel; $lblSec.BackColor = $script:C.Bg; $lblSec.Font = $script:F.Reg12; $lblSec.ForeColor = $script:C.Muted; $lblSec.Text = 's'
+    $lblSec.SetBounds(246, 0, 14, 45); $lblSec.TextAlign = 'MiddleLeft'
     $script:lblRejoinSec = $lblSec
 
     $pickMax = New-NumberChoice $script:numMax 'tries' @(1, 2, 3, 5, 10, 20, 50) $true
-    $pickMax.Height = 26; $pickMax.Location = New-Object System.Drawing.Point(254, 10)
+    $pickMax.Height = 26; $pickMax.Location = New-Object System.Drawing.Point(266, 10)
     $script:pickRejoinMax = $pickMax
 
     $rejoinOn = [bool]$script:Cfg.Rejoin
     $boxDelay.Enabled = $rejoinOn; $pickMax.Enabled = $rejoinOn
-    $lblSec.ForeColor = if ($rejoinOn) { RGB '#787878' } else { RGB '#444444' }
+    $lblSec.ForeColor = if ($rejoinOn) { $script:C.Muted } else { RGB '#4a4e56' }
 
     $rejoinRow.Controls.AddRange(@($lblRejoin, $boxDelay, $lblSec, $pickMax, $script:chkRejoin))
     $rejoinRow.BindHover($lblRejoin); $rejoinRow.BindHover($boxDelay); $rejoinRow.BindHover($lblSec); $rejoinRow.BindHover($pickMax); $rejoinRow.BindHover($script:chkRejoin)
@@ -6151,7 +6356,7 @@ function Build-Form {
         $on = [bool]$script:chkRejoin.Checked
         if ($script:boxRejoinDelay) { $script:boxRejoinDelay.Enabled = $on }
         if ($script:pickRejoinMax) { $script:pickRejoinMax.Enabled = $on }
-        if ($script:lblRejoinSec) { $script:lblRejoinSec.ForeColor = if ($on) { RGB '#787878' } else { RGB '#444444' } }
+        if ($script:lblRejoinSec) { $script:lblRejoinSec.ForeColor = if ($on) { $script:C.Muted } else { RGB '#4a4e56' } }
         Save-Config; Set-BossUi
     })
     foreach ($c in $script:chkPrio, $script:chkTray, $script:chkAuto, $script:chkClose) { $c.Add_CheckedChanged({ Save-Config; Set-BossUi }) }
