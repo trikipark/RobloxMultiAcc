@@ -336,7 +336,7 @@ foreach ($k in $validCases.Keys) {
     $got = Parse-ManualMinutes $k
     if ($got -ne $validCases[$k]) { throw "Parse-ManualMinutes '$k' expected $($validCases[$k]), got $got" }
 }
-foreach ($bad in '', '   ', 'abc', '-5', '1:75', '2000', '25:00', '99999999999999', '100000000000000000h') {
+foreach ($bad in '', '   ', 'abc', '-5', '1:75', '2000', '25:00', '99999999999999', '100000000000000000h', "$([char]0x0E52):30") {
     $got = Parse-ManualMinutes $bad
     if ($null -ne $got) { throw "Parse-ManualMinutes '$bad' expected null, got $got" }
 }
@@ -349,8 +349,8 @@ $script:Accounts = @(@{ Name = 'Test1'; BossRush = $true; Raid = 0; Food = 5; Fo
 $ck = Get-BossClientKey $clients[0]
 
 $nextBr = Set-ManualBossTimer 'Test1' 'bossrush' 30 $now $one
-if ($script:BossNext['account/Test1'] -ne $nextBr.Ticks -or $script:BossNext['raid/account/Test1'] -ne $nextBr.Ticks -or $script:BossNext[$ck] -ne $nextBr.Ticks) {
-    throw 'Boss Rush manual timer did not set account, raid, and client keys'
+if ($script:BossNext['account/Test1'] -ne $nextBr.Ticks -or $script:BossNext[$ck] -ne $nextBr.Ticks) {
+    throw 'Boss Rush manual timer did not set account and client keys'
 }
 if (Get-BossTarget $one $now $true $false $false) { throw 'Deferred Boss Rush still ran' }
 
@@ -375,4 +375,69 @@ if ($script:BossNext['account/Test1'] -le $now.Ticks) { throw 'Auto Feed Due now
 # Confirm automatic tracking resumes normally after a manual edit
 Set-FeedResult $tFd 2240 $now
 if ($script:BossNext['food/account/Test1'] -ne $now.AddMinutes(240).Ticks) { throw 'Auto Feed auto-tracking did not update timer' }
+
+# Postponing a Rush must not start the raid that waits for it. A raid that is already allowed gets the new deadline.
+$acct = @{ Name = 'Test1'; BossRush = $true; Raid = 1; Food = 5; FoodType = 9; Pixelmas = $false }
+$script:TestAccounts['Test1'] = $acct
+$script:BossNext = @{}; $script:RaidChecks = @{}
+$null = Set-ManualBossTimer 'Test1' 'bossrush' 60 $now $one
+if (Get-BossTarget $one $now $true $false $false) { throw 'Postponing a Rush started the raid early' }
+Set-BossResult $tBr 0 $now.AddMinutes(60)
+$t = Get-BossTarget $one $now.AddMinutes(61) $true $false $false
+if (!$t -or $t.Raid -ne 1) { throw 'Raid did not follow the Rush' }
+$nextBr = Set-ManualBossTimer 'Test1' 'bossrush' 180 $now.AddMinutes(61) $one
+if ($script:BossNext['raid/account/Test1'] -ne $nextBr.Ticks) { throw 'An allowed raid did not get the new deadline' }
+
+# A time set while that check runs wins over its result. Due now does not: the check that is running is that check.
+foreach ($code in 0, 10, 11) {
+    $script:BossNext = @{}; $script:RaidChecks = @{}
+    $t = Get-BossTarget $one $now $true $false $false
+    $mine = (Set-ManualBossTimer 'Test1' 'bossrush' 180 $now $one).Ticks
+    Set-BossResult $t $code $now.AddSeconds(5)
+    if ($script:BossNext['account/Test1'] -ne $mine -or $script:BossNext[$ck] -ne $mine) { throw "Result $code replaced the time set by hand" }
+    if ($script:BossNext.ContainsKey('raid/account/Test1') -ne ($code -ne 11)) { throw "Wrong raid permission after result $code" }
+}
+$script:BossNext = @{}
+$t = Get-BossTarget $one $now $true $false $false
+$null = Set-ManualBossTimer 'Test1' 'bossrush' 0 $now $one
+Set-BossResult $t 0 $now
+if ($script:BossNext['account/Test1'] -ne $now.AddMinutes(65).Ticks) { throw 'Due now during a check did not take its result' }
+$t = @{ Key = 'account/Test1'; ClientKey = $ck; Label = 'Test1'; Raid = 1; Feed = 0 }
+$null = Set-ManualBossTimer 'Test1' 'bossrush' 0 $now $one
+Set-BossResult $t 30 $now   # must not fail without a deadline
+$null = Set-ManualBossTimer 'Test1' 'bossrush' 60 $now $one
+$t = Get-BossTarget $one $now $true $true $false
+if (!$t.Feed) { throw 'Expected a food check' }
+$mine = (Set-ManualBossTimer 'Test1' 'autofeed' 90 $now $one).Ticks
+Set-BossResult $t 2240 $now.AddSeconds(5)
+if ($script:BossNext['food/account/Test1'] -ne $mine) { throw 'Food result replaced the time set by hand' }
 Write-Host 'Manual timer checks passed'
+
+# A restarted manager links accounts to the games that are still open, through config.json.
+$script:Bindings = @{ Test1 = @{ Pid = 1; At = $now; Key = $ck }; NoKey = @{ Pid = 2; At = $now; Key = $null } }
+$saved = Get-ClientLinks | ConvertTo-Json | ConvertFrom-Json
+$script:Bindings = @{}
+Restore-ClientLinks $null $one
+Restore-ClientLinks ('{}' | ConvertFrom-Json) $one
+if ($script:Bindings.Count) { throw 'Linked an account without a saved link' }
+Restore-ClientLinks $saved @()
+Restore-ClientLinks $saved @([pscustomobject]@{ Id = $one[0].Id; MainWindowHandle = [IntPtr]1; StartTime = $one[0].StartTime.AddSeconds(1) })
+if ($script:Bindings.Count) { throw 'Linked an account to a different game' }
+Restore-ClientLinks $saved $one
+if ($script:Bindings.Count -ne 1 -or $script:Bindings.Test1.Pid -ne $one[0].Id -or $script:Bindings.Test1.Key -ne $ck) { throw 'Did not link the open game again' }
+$script:BossNext = @{ 'account/Test1' = $now.AddMinutes(40).Ticks; $ck = $now.AddMinutes(40).Ticks }
+$null = Set-ManualBossTimer 'Test1' 'bossrush' 0 $now $one
+if ((Get-BossTarget $one $now $true $false $false).Key -ne 'account/Test1') { throw 'Due now did nothing after a restart' }
+$script:Bindings = @{}; $script:TestAccounts.Remove('Test1')
+Restore-ClientLinks $saved $one
+if ($script:Bindings.Count) { throw 'Linked a removed account' }
+Write-Host 'Restart link checks passed'
+
+# Macros wait while an edit window is open, but not for good.
+$script:EditHoldUntil = (Get-Date).AddMinutes(2); $script:Looked = ''
+Update-BossSchedule $one; Update-AfkSchedule $one
+if ($script:Looked) { throw "Looked for a window during an edit: $script:Looked" }
+$script:EditHoldUntil = (Get-Date).AddSeconds(-1)
+Update-BossSchedule $one; Update-AfkSchedule $one
+if ($script:Looked -ne 'macro afk ') { throw "Did not carry on after an edit: $script:Looked" }
+Write-Host 'Edit window checks passed'

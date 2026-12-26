@@ -4,6 +4,9 @@ $script:RaidChoices = @('Infinite', 'Arsenal Horror', 'Siege Golem', 'Owl Empres
 $script:RaidChecks = @{}
 $script:LastActivity = @{}   # account name -> UTC ticks of last macro/user activity (for 15m anti-AFK)
 $script:AfkRetryAt = @{}     # account name -> UTC ticks to retry anti-AFK after a transient skip
+# Macros wait while an edit window is open, so they do not take the mouse and keyboard from you.
+# Two minutes at most: a forgotten window must not stop them for good.
+$script:EditHoldUntil = [datetime]::MinValue
 function Get-RaidIndex($value) {
     if ([string]$value -match '^[1-3]$') { return [int]$value }
     return 0
@@ -69,6 +72,27 @@ function Sync-BossBinding($name, $client, $utc) {
     }
 }
 
+# Which game belongs to which account, for config.json.
+function Get-ClientLinks {
+    $links = @{}
+    foreach ($name in @($script:Bindings.Keys)) { if ($script:Bindings[$name].Key) { $links[$name] = $script:Bindings[$name].Key } }
+    return $links
+}
+
+# Links accounts to the games that stayed open while the manager restarted.
+# The key holds the process ID and its start time, so another game that got the same ID never matches.
+function Restore-ClientLinks($saved, $clients) {
+    if ($null -eq $saved) { return }
+    foreach ($entry in $saved.PSObject.Properties) {
+        if (!$entry.Value -or !(Find-Account $entry.Name)) { continue }
+        foreach ($client in $clients) {
+            if ((Get-BossClientKey $client) -ne [string]$entry.Value) { continue }
+            $script:Bindings[$entry.Name] = @{ Pid = $client.Id; At = (Get-StartTime $client); Key = [string]$entry.Value }
+            break
+        }
+    }
+}
+
 function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false, $pixelmas = $false) {
     $raidTarget = $null
     $feedTarget = $null
@@ -110,6 +134,14 @@ function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false, $pixelmas
     return $raidTarget
 }
 
+# A check only starts once its deadline has passed. If the deadline is ahead again when the check ends,
+# you set it by hand meanwhile, and your time wins over the usual one.
+function Get-NextCheck($key, $utc, $minutes) {
+    $ticks = [long]$script:BossNext[$key]
+    if ($ticks -gt $utc.Ticks) { return [datetime]::new($ticks, [DateTimeKind]::Utc) }
+    return $utc.AddMinutes($minutes)
+}
+
 # Exit codes are listed at the top of Food.ahk.
 function Set-FeedResult($target, $code, $utc) {
     $minutes = 5
@@ -135,7 +167,7 @@ function Set-FeedResult($target, $code, $utc) {
         { $_ -in 13,16,17 } { $minutes = 2; 'interrupted (window or mouse moved)' }
         default { "worker error $code" }
     }
-    $next = $utc.AddMinutes($minutes)
+    $next = Get-NextCheck "food/$($target.Key)" $utc $minutes
     $script:BossNext["food/$($target.Key)"] = $next.Ticks
     Write-Log "Auto Feed ($($target.Label)): $result. Next check $($next.ToLocalTime().ToString('HH:mm:ss'))."
 }
@@ -158,19 +190,19 @@ function Parse-ManualMinutes([string]$text) {
     $t = "$text".Trim()
     if (-not $t) { return $null }
     if ($t -imatch '^(0|due|now)$') { return 0 }
-    if ($t -match '^\d+$') {
+    if ($t -match '^[0-9]+$') {
         $n = 0L
         if ([long]::TryParse($t, [ref]$n) -and $n -ge 0 -and $n -le 1440) { return [int]$n }
         return $null
     }
-    if ($t -match '^(\d{1,2}):(\d{1,2})$') {
+    if ($t -match '^([0-9]{1,2}):([0-9]{1,2})$') {
         $h = [int]$Matches[1]; $m = [int]$Matches[2]
         if ($m -ge 60) { return $null }
         $tot = $h * 60 + $m
         if ($tot -le 1440) { return [int]$tot }
         return $null
     }
-    if ($t -imatch '^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?$' -and ($Matches[1] -or $Matches[2])) {
+    if ($t -imatch '^(?:([0-9]+)\s*h)?\s*(?:([0-9]+)\s*m)?$' -and ($Matches[1] -or $Matches[2])) {
         $h = 0L; $m = 0L
         if ($Matches[1]) { if (-not [long]::TryParse($Matches[1], [ref]$h)) { return $null } }
         if ($Matches[2]) { if (-not [long]::TryParse($Matches[2], [ref]$m)) { return $null } }
@@ -204,7 +236,9 @@ function Set-ManualBossTimer([string]$name, [string]$kind, [int]$minutes, [datet
         }
         $next = $utc.AddMinutes($minutes)
         $script:BossNext["account/$name"] = $next.Ticks
-        $script:BossNext["raid/account/$name"] = $next.Ticks
+        # Raids wait for a Rush. Move the end of one that is already allowed, but do not allow one here.
+        if ($script:BossNext["raid/account/$name"] -gt $utc.Ticks) { $script:BossNext["raid/account/$name"] = $next.Ticks }
+        else { $script:BossNext.Remove("raid/account/$name") }
         if ($clientKey) { $script:BossNext[$clientKey] = $next.Ticks }
         return $next
     }
@@ -275,7 +309,7 @@ function Set-BossResult($target, $code, $utc) {
         21 { 'Play disappeared but Start a Rush was not recognized' }
         default { "worker error $code" }
     }
-    $next = $utc.AddMinutes($minutes)
+    $next = Get-NextCheck $target.Key $utc $minutes
     foreach ($key in @($script:BossNext.Keys)) {
         if ($script:BossNext[$key] -le $utc.Ticks) { $script:BossNext.Remove($key) }
     }
@@ -318,7 +352,7 @@ function Update-BossSchedule($clients) {
     $rush = [bool]$script:chkBoss.Checked
     $feed = [bool]$script:chkFood.Checked
     $pixelmas = [bool]$script:chkPixelmas.Checked
-    if ($Snapshot -or $script:Cfg.MacrosPaused -or (!$rush -and !$feed -and !$pixelmas) -or $script:Boss.Running -or $script:Boss.Recording) { return }
+    if ($Snapshot -or $script:Cfg.MacrosPaused -or (Get-Date) -lt $script:EditHoldUntil -or (!$rush -and !$feed -and !$pixelmas) -or $script:Boss.Running -or $script:Boss.Recording) { return }
     if (!(Sync-BossLayout $clients (Get-Date))) { return }
     $target = Get-BossTarget $clients ([datetime]::UtcNow) $rush $feed $pixelmas
     if (!$target) { return }
@@ -406,7 +440,7 @@ function Update-AfkSchedule($clients) {
             }
         }
     }
-    if ($script:Cfg.MacrosPaused) { return }   # after the check above, so your own clicks still count as activity
+    if ($script:Cfg.MacrosPaused -or (Get-Date) -lt $script:EditHoldUntil) { return }   # after the check above, so your own clicks still count as activity
     $target = Get-AfkTarget $clients $utc
     if (!$target) { return }
     if (!(Test-Path $script:BossExe) -or !(Test-Path $script:BossWorker)) { return }

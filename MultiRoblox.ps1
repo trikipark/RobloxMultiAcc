@@ -18,14 +18,18 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing, PresentationCore, P
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
-$cfgLink = Join-Path $PSScriptRoot 'config.path.json'
+$script:ConfigLinkProblem = $null
+$cfgLink = Join-Path $PSScriptRoot 'config.path.json'   # optional: {"Path": "..."} makes this copy use another copy's config.json
 if (Test-Path -LiteralPath $cfgLink) {
     try {
         $lp = (Get-Content -LiteralPath $cfgLink -Raw -Encoding UTF8 | ConvertFrom-Json).Path
         if ($lp) {
             $script:ConfigPath = if ([IO.Path]::IsPathRooted($lp)) { $lp } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $lp)) }
-        }
-    } catch { }
+            if (-not (Test-Path -LiteralPath $script:ConfigPath)) { $script:ConfigLinkProblem = "Warning: config.path.json points to $($script:ConfigPath), which was not found. Check the path: starting with no accounts." }
+        } else { throw 'it has no Path' }
+    } catch {
+        $script:ConfigLinkProblem = "config.path.json could not be used, so this copy has its own config.json. In the path, write \\ or / instead of a single \. ($($_.Exception.Message))"
+    }
 }
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
@@ -55,7 +59,7 @@ $script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; La
 $script:InTick     = $false
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
-$script:Bindings   = @{}   # account name -> @{ Pid; At }
+$script:Bindings   = @{}   # account name -> @{ Pid; At; Key }
 $script:Pending    = New-Object System.Collections.ArrayList   # @{ Name; Time; Hinted } launches waiting for a client
 $script:StoppedLaunches = New-Object System.Collections.ArrayList   # Pending entries + HoldUntil: stopped before their game opened, so it may still show up
 $script:Strays     = @{}   # pids of games that belong to a stopped or timed-out launch; no account may claim them
@@ -377,6 +381,7 @@ function Import-Config {
                                               Fps = Get-FpsCap $a.Fps; Mute = [bool]$a.Mute })
             }
         }
+        if (-not $script:IsSnapshot) { Restore-ClientLinks $j.ClientLinks @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue) }
     } catch {
         # Keep the damaged file: the next save would otherwise replace every account with an empty list.
         $keep = Join-Path $PSScriptRoot ('config.damaged-{0:yyyyMMdd-HHmmss}.json' -f (Get-Date))
@@ -392,7 +397,7 @@ function Save-Config {
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
             BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; Pixelmas = [bool]$script:chkPixelmas.Checked; ActiveMacro = [string]$script:Cfg.ActiveMacro; MacrosPaused = [bool]$script:Cfg.MacrosPaused; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
-            FpsOriginal = $script:FpsOriginal; VolumeOriginal = $script:VolumeOriginal
+            FpsOriginal = $script:FpsOriginal; VolumeOriginal = $script:VolumeOriginal; ClientLinks = (Get-ClientLinks)
             Accounts = @($script:Accounts) }
     $tmp = "$($script:ConfigPath).tmp"
     try {
@@ -1633,7 +1638,8 @@ public static class Skin {
 
     public static void AttachAccounts(ListView lv, Font regFont, Font boldFont, Action<int, string> onRowAction) {
         SolidBrush bgBlack = new SolidBrush(Color.Black);
-        SolidBrush hov = new SolidBrush(Color.FromArgb(13, 13, 13));
+        SolidBrush sel = new SolidBrush(Color.FromArgb(31, 31, 31));
+        SolidBrush hov = new SolidBrush(Color.FromArgb(13, 13, 13)), selHov = new SolidBrush(Color.FromArgb(38, 38, 38));
         Pen rowLine = new Pen(Color.FromArgb(20, 20, 20));
         int hoverIdx = -1;
         int hoverBtn = -1;
@@ -1682,8 +1688,9 @@ public static class Skin {
             int w = e.Header.Width;
             Rectangle cell = new Rectangle(e.Bounds.X, e.Bounds.Y, w, e.Bounds.Height);
             bool isHov = (e.ItemIndex == hoverIdx);
-            Color cellBg = isHov ? hov.Color : e.Item.BackColor;
-            if (isHov) e.Graphics.FillRectangle(hov, cell);
+            Color cellBg = e.Item.Selected ? (isHov ? selHov.Color : sel.Color) : (isHov ? hov.Color : e.Item.BackColor);
+            if (e.Item.Selected) e.Graphics.FillRectangle(isHov ? selHov : sel, cell);
+            else if (isHov) e.Graphics.FillRectangle(hov, cell);
             else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) { e.Graphics.FillRectangle(bgBlack, cell); cellBg = Color.Black; }
             else using (SolidBrush back = new SolidBrush(e.Item.BackColor)) e.Graphics.FillRectangle(back, cell);
             if (e.ItemIndex < lv.Items.Count - 1)
@@ -4985,11 +4992,13 @@ function Show-AccountDialog($acct) {
         if ($script:SnapModalTimer) { $script:SnapModalTimer.Start() }
     })
     $script:SnapModalTimer = $snapModalTimer
+    $script:EditHoldUntil = (Get-Date).AddMinutes(2)
     try {
         $shade.Show($script:form)
         if ($f.ShowDialog($shade) -eq 'OK') { return $script:dlgResult }
         return $null
     } finally {
+        $script:EditHoldUntil = [datetime]::MinValue
         if ($snapModalTimer) { $snapModalTimer.Stop(); $snapModalTimer.Dispose(); $script:SnapModalTimer = $null }
         $dlgTimer.Stop(); $dlgTimer.Dispose()
         $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate()
@@ -5122,11 +5131,13 @@ function Show-TimerDialog([string]$acctName, [string]$kind) {
         $script:timerDlg.Input.SelectAll()
     })
 
+    $script:EditHoldUntil = (Get-Date).AddMinutes(2)
     try {
         $shade.Show($script:form)
         if ($f.ShowDialog($shade) -eq 'OK') { return $script:timerDlgResult }
         return $null
     } finally {
+        $script:EditHoldUntil = [datetime]::MinValue
         $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate()
     }
 }
@@ -5145,7 +5156,7 @@ function Invoke-EditMacroTimer([string]$acctName, [string]$kind) {
     $label = if ($kind -eq 'bossrush') { 'Boss Rush' } else { 'Auto Feed' }
     $what = if ($kind -eq 'bossrush') { 'next run' } else { 'next feed' }
     if ($null -eq $next) {
-        Write-Log "$label ($acctName): $what set manually to Due now."
+        Write-Log "$label ($acctName): $what set manually to Due now.$(if (-not $script:Bindings.ContainsKey($acctName)) { ' It starts once this account is launched from the manager.' })"
     } else {
         Write-Log "$label ($acctName): $what set manually to $($next.ToLocalTime().ToString('HH:mm:ss')) (in ${mins}m)."
     }
@@ -5261,7 +5272,7 @@ function Update-Tick {
                 }
                 if (($now - $pend.StableSince).TotalSeconds -lt $pend.CheckSeconds) { continue }
             }
-            $script:Bindings[$pend.Name] = @{ Pid = $cand.Id; At = $now }
+            $script:Bindings[$pend.Name] = @{ Pid = $cand.Id; At = $now; Key = (Get-BossClientKey $cand) }
             # Advance a normal batch on the next tick. Keep the last client's
             # loading time before Boss Rush and the longer installer handoff.
             $gap = if ($script:Queue.Count -and !$pend.SawInstaller -and !$pend.Replaced) { 2 } else { 10 }
@@ -5271,6 +5282,7 @@ function Update-Tick {
             Write-Log "'$($pend.Name)' is running (PID $($cand.Id))."
             $script:LastActivity[$pend.Name] = ([datetime]::UtcNow).Ticks
             Sync-BossBinding $pend.Name $cand ([datetime]::UtcNow)
+            Save-Config   # keeps the link between account and game, even if the manager does not get to close normally
         } else {
             if ($pend.StableSince) {
                 Write-Log "'$($pend.Name)': first window disappeared. Waiting for a replacement."
@@ -6239,7 +6251,6 @@ function Build-Form {
     $pgAccts = New-Object System.Windows.Forms.Panel; $pgAccts.Dock = 'Fill'; $pgAccts.BackColor = $script:C.Bg
     $pgAccts.Padding = New-Object System.Windows.Forms.Padding(24, 16, 24, 16)
     $script:lvAccts = New-DarkList @(@('Account', 155), @('Browser / profile', 190), @('FPS / Delay', 120), @('Core options', 175), @('Status', 165), @('Actions', 92)) -1 38
-    $script:lvAccts.MultiSelect = $false
     [Skin]::AttachProportionalColumns($script:lvAccts, ([float[]]@(0.20, 0.26, 0.16, 0.19, 0.19)), ([int[]]@(88, 112, 80, 84, 76)), 92)
     $onAcctAction = [Action[int, string]]{ param($idx, $act) Invoke-AccountRowAction $idx $act }
     [Skin]::AttachAccounts($script:lvAccts, $script:F.Reg12, $script:F.Med12, $onAcctAction)
@@ -6586,7 +6597,7 @@ function Build-Form {
         if ($e.Button -ne 'Right') { return }
         $hit = $s.GetItemAt($e.X, $e.Y)
         if (-not $hit) { return }
-        $hit.Selected = $true
+        if (-not $hit.Selected) { $s.SelectedItems.Clear(); $hit.Selected = $true }   # keep a selection of several rows
         $loud = @(Get-SelectedAccounts | Where-Object { -not $_.Mute }).Count
         $script:muteItem.Tag = $loud -gt 0; $script:muteItem.Text = if ($loud) { 'Mute' } else { 'Unmute' }
         $script:acctMenu.Show($s, $e.Location)
@@ -6684,7 +6695,9 @@ function Build-Form {
         Set-ActivePage 'accounts'
         if (Enable-Lock) { Write-Log 'Multi-instance lock acquired. Add accounts below, or launch Roblox yourself.' }
         else { Write-Log 'Roblox is already running, so the lock is OFF. Click Multi-instance to close it and turn the lock on.' }
+        if ($script:ConfigLinkProblem) { Write-Log $script:ConfigLinkProblem }
         if ($script:ConfigProblem) { Write-Log $script:ConfigProblem }
+        if ($script:Bindings.Count) { Write-Log "Still running from before, linked again: $(@($script:Bindings.Keys | Sort-Object) -join ', ')." }
         if ($script:Cfg.MacrosPaused) { Write-Log 'Macros are still paused from last time. Click the Resume icon at the top right to continue.' }
         Update-LockUi
         try { Update-Tick } catch { Write-Log "Update error: $($_.Exception.Message)" }
