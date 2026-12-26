@@ -47,6 +47,8 @@ $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Kille
 $script:Mutex      = $null
 $script:Bindings   = @{}   # account name -> @{ Pid; At }
 $script:Pending    = New-Object System.Collections.ArrayList   # @{ Name; Time; Hinted } launches waiting for a client
+$script:StoppedLaunches = New-Object System.Collections.ArrayList   # Pending entries + HoldUntil: stopped before their game opened, so it may still show up
+$script:Strays     = @{}   # pids of games that belong to a stopped or timed-out launch; no account may claim them
 $script:Queue      = New-Object System.Collections.ArrayList   # @{ Name; NotBefore } accounts waiting for their turn to launch (one at a time)
 $script:LaunchAfter = [datetime]::MinValue
 $script:InstallerBusy = $false
@@ -471,13 +473,83 @@ function Invoke-PendingRefresh($pend) {
 function Stop-AccountClient($name) {
     $script:Due.Remove($name)
     foreach ($q in @($script:Queue | Where-Object { $_.Name -eq $name })) { $script:Queue.Remove($q) }
-    foreach ($p in @($script:Pending | Where-Object { $_.Name -eq $name })) { $script:Pending.Remove($p) }
+    foreach ($p in @($script:Pending | Where-Object { $_.Name -eq $name })) { Stop-PendingLaunch $p }
     if ($script:Bindings.ContainsKey($name)) {
         $clientPid = $script:Bindings[$name].Pid
         $script:Bindings.Remove($name)
         try { Stop-Process -Id $clientPid -Force -ErrorAction Stop } catch { }
         Write-Log "Stopped '$name' (PID $clientPid)."
     }
+}
+
+# The browser may still open the game of a launch that was stopped, so keep the launch in mind for a minute (see Update-StoppedLaunches).
+function Stop-PendingLaunch($pend) {
+    [void]$script:Pending.Remove($pend)
+    $pend.HoldUntil = (Get-Date).AddSeconds(60)
+    [void]$script:StoppedLaunches.Add($pend)
+    Write-Log "Stopped launching '$($pend.Name)'. The next launch waits up to 60 s in case its game still opens."
+}
+
+# Games that opened since a launch and belong to nobody yet.
+function Get-NewPlayers($procs, $pend) {
+    $bound = @($script:Bindings.Values | ForEach-Object { $_.Pid })
+    $procs | Where-Object { ($bound -notcontains $_.Id) -and -not $script:Strays.ContainsKey($_.Id) -and ((Get-StartTime $_) -gt $pend.Time.AddSeconds(-2)) }
+}
+
+# Waits for the late game of a stopped launch, so the next account cannot claim it. Nothing else launches meanwhile.
+function Update-StoppedLaunches($procs, $now, $installing) {
+    foreach ($k in @($script:Strays.Keys)) { if (-not ($procs.Id -contains $k)) { $script:Strays.Remove($k) } }
+    foreach ($pend in @($script:StoppedLaunches)) {
+        if ($installing) { $pend.HoldUntil = $now.AddSeconds(60); continue }
+        $new = @(Get-NewPlayers $procs $pend)
+        $opened = @($new | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }).Count -gt 0
+        if (-not $opened -and $now -lt $pend.HoldUntil) { continue }
+        [void]$script:StoppedLaunches.Remove($pend)
+        $again = @($script:Queue | Where-Object { $_.Name -eq $pend.Name })
+        if ($opened -and $again.Count) {
+            # The account was launched again meanwhile, and this is its game: no second one is needed.
+            foreach ($q in $again) { $script:Queue.Remove($q) }
+            [void]$script:Pending.Add($pend)
+            continue
+        }
+        foreach ($p in $new) {
+            $script:Strays[$p.Id] = $true
+            Write-Log "The game of the stopped launch of '$($pend.Name)' opened anyway (PID $($p.Id)). It is not linked to any account; close it on the Clients page if you do not need it."
+        }
+        if ($script:LaunchAfter -lt $now.AddSeconds(2)) { $script:LaunchAfter = $now.AddSeconds(2) }
+    }
+}
+
+# Schedules the next rejoin of an account. Returns $false once its tries are used up.
+function Add-Rejoin($name, $now) {
+    $t = [int]$script:Tries[$name]
+    if ($t -ge $script:numMax.Value) {
+        Write-Log "'$name': reached the max of $($script:numMax.Value) rejoin tries - giving up until you launch it again."
+        return $false
+    }
+    $script:Tries[$name] = $t + 1
+    $script:Due[$name] = $now.AddSeconds([double]$script:numDelay.Value)
+    Write-Log "Rejoining '$name' in $($script:numDelay.Value)s (try $($t + 1) of $($script:numMax.Value))."
+    return $true
+}
+
+# Closes every Roblox client and drops all waiting launches and rejoins.
+function Invoke-StopAll {
+    $procs = @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue)
+    $n = $procs.Count
+    if ($n -or $script:Queue.Count -or $script:Pending.Count -or $script:Due.Count) {
+        $msg = if ($n) { "$(if ($n -eq 1) { 'Close the 1 open Roblox client?' } else { "Close all $n Roblox clients?" })`n`nWaiting launches and rejoins are cancelled too." }
+        else { 'No Roblox client is open. Cancel all waiting launches and rejoins?' }
+        $ans = [System.Windows.Forms.MessageBox]::Show($msg, 'Multi Roblox', 'YesNo', 'Question', 'Button2')
+        if ($ans -ne 'Yes') { return }
+    }
+    $procs = @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue)
+    $script:Due.Clear(); $script:Queue.Clear()
+    # A launch whose game is already open is closed below. The game of any other may still show up.
+    foreach ($p in @($script:Pending)) { if (@(Get-NewPlayers $procs $p).Count) { $script:Pending.Remove($p) } else { Stop-PendingLaunch $p } }
+    $script:Bindings.Clear()
+    $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+    Write-Log $(if ($procs.Count) { 'Closed all Roblox clients.' } else { 'Cancelled all waiting launches and rejoins.' })
 }
 
 # Launching needs the multi-instance lock; without it the 2nd client refuses to start.
@@ -1284,7 +1356,8 @@ public static class Skin {
 
     public static void AttachAccounts(ListView lv, Font regFont, Font boldFont, Action<int, string> onRowAction) {
         SolidBrush bgBlack = new SolidBrush(Color.Black);
-        SolidBrush hov = new SolidBrush(Color.FromArgb(13, 13, 13));
+        SolidBrush sel = new SolidBrush(Color.FromArgb(31, 31, 31));
+        SolidBrush hov = new SolidBrush(Color.FromArgb(13, 13, 13)), selHov = new SolidBrush(Color.FromArgb(38, 38, 38));
         Pen rowLine = new Pen(Color.FromArgb(20, 20, 20));
         int hoverIdx = -1;
         int hoverBtn = -1;
@@ -1333,7 +1406,8 @@ public static class Skin {
             int w = e.Header.Width;
             Rectangle cell = new Rectangle(e.Bounds.X, e.Bounds.Y, w, e.Bounds.Height);
             bool isHov = (e.ItemIndex == hoverIdx);
-            if (isHov) e.Graphics.FillRectangle(hov, cell);
+            if (e.Item.Selected) e.Graphics.FillRectangle(isHov ? selHov : sel, cell);
+            else if (isHov) e.Graphics.FillRectangle(hov, cell);
             else if (e.Item.BackColor.ToArgb() == Color.Black.ToArgb()) e.Graphics.FillRectangle(bgBlack, cell);
             else using (SolidBrush back = new SolidBrush(e.Item.BackColor)) e.Graphics.FillRectangle(back, cell);
             if (e.ItemIndex < lv.Items.Count - 1)
@@ -2761,7 +2835,7 @@ public class TilePreviewPanel : Panel {
             Skin.DrawText(g, "Launch clients to preview tile layout", sf, new Rectangle(ix, iy, iw, ih), Color.FromArgb(95, 95, 95), ContentAlignment.MiddleCenter, false);
             return;
         }
-        int cols = n <= 1 ? 1 : 2;
+        int cols = (int)Math.Ceiling(Math.Sqrt(n));   // same grid as Invoke-Tile
         int rows = Math.Max(1, (int)Math.Ceiling((double)n / cols));
         float gap = 6f;
         float cw = (iw - gap * (cols - 1)) / cols;
@@ -4682,7 +4756,7 @@ function Update-Tick {
 
     # Window creation can precede installer shutdown. Gate both launches and page retries.
     $installing = $false
-    if ($script:Pending.Count -or $script:Queue.Count -or $script:InstallerBusy) {
+    if ($script:Pending.Count -or $script:Queue.Count -or $script:StoppedLaunches.Count -or $script:InstallerBusy) {
         $installing = @(Get-Process -Name RobloxPlayerInstaller,RobloxPlayerLauncher,RobloxInstaller,RobloxPlayerInstallerBeta -ErrorAction SilentlyContinue).Count -gt 0
         if ($installing) {
             if (-not $script:InstallerBusy) { Write-Log 'Waiting for the Roblox installer to finish. Dismiss any installer error dialog to continue.' }
@@ -4694,14 +4768,15 @@ function Update-Tick {
         $script:InstallerBusy = $installing
     }
 
+    Update-StoppedLaunches $procs $now $installing
+
     # bind freshly started clients to the account we just launched
     foreach ($pend in @($script:Pending)) {
         Resolve-PendingWindow $pend   # remember this launch's browser window early, before anything else can open one
-        $bound = @($script:Bindings.Values | ForEach-Object { $_.Pid })
         # A windowless process can still be starting. Do not count it as a game or retry over it.
         $age = ($now - $pend.Time).TotalSeconds
         if ($installing) { $pend.SawInstaller = $true }
-        $newPlayers = @($procs | Where-Object { ($bound -notcontains $_.Id) -and ((Get-StartTime $_) -gt $pend.Time.AddSeconds(-2)) })
+        $newPlayers = @(Get-NewPlayers $procs $pend)
         $cand = $newPlayers | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
                 Sort-Object { Get-StartTime $_ } | Select-Object -First 1
         if ($cand) {
@@ -4737,7 +4812,14 @@ function Update-Tick {
             }
             if ($age -gt 120 -and -not $installing -and $now -ge $script:LaunchAfter) {
                 [void]$script:Pending.Remove($pend)
-                Write-Log "'$($pend.Name)': no stable Roblox window after 2 minutes. Check the browser, then select this account and click Launch."
+                foreach ($p in $newPlayers) { $script:Strays[$p.Id] = $true }   # a stuck process must not be claimed by a later launch
+                $pa = Find-Account $pend.Name
+                # Tries is above 0 only for an auto-rejoin: launching by hand resets it.
+                if ([int]$script:Tries[$pend.Name] -gt 0 -and $script:chkRejoin.Checked -and $pa -and $pa.Rejoin) {
+                    Write-Log "'$($pend.Name)': no stable Roblox window after 2 minutes."
+                    # The next try opens its own browser window, so do not let the old ones pile up.
+                    if ((Add-Rejoin $pend.Name $now) -and $script:chkClose.Checked -and $pend.Hwnd) { [void]$script:CloseQueue.Add(@{ Name = $pend.Name; Hwnd = $pend.Hwnd; At = $now }) }
+                } else { Write-Log "'$($pend.Name)': no stable Roblox window after 2 minutes. Check the browser, then select this account and click Launch." }
                 continue
             }
             # the game page sometimes loads without starting Roblox; refreshing the same link fixes it
@@ -4772,14 +4854,7 @@ function Update-Tick {
             Write-Log "'$name' client closed after ${lived}s."
             if ($lived -gt 120) { $script:Tries[$name] = 0 }
             $acct = Find-Account $name
-            if ($script:chkRejoin.Checked -and $acct -and $acct.Rejoin) {
-                $t = [int]$script:Tries[$name]
-                if ($t -lt $script:numMax.Value) {
-                    $script:Tries[$name] = $t + 1
-                    $script:Due[$name] = $now.AddSeconds([double]$script:numDelay.Value)
-                    Write-Log "Rejoining '$name' in $($script:numDelay.Value)s (try $($t + 1) of $($script:numMax.Value))."
-                } else { Write-Log "'$name': reached the max of $($script:numMax.Value) rejoin tries - giving up until you launch it again." }
-            }
+            if ($script:chkRejoin.Checked -and $acct -and $acct.Rejoin) { [void](Add-Rejoin $name $now) }
         }
     }
 
@@ -4793,7 +4868,7 @@ function Update-Tick {
     }
 
     # Do not let a slow launch overlap the next account or claim its client.
-    if ($script:Queue.Count -and -not $script:Pending.Count -and -not $installing -and $now -ge $script:LaunchAfter) {
+    if ($script:Queue.Count -and -not $script:Pending.Count -and -not $script:StoppedLaunches.Count -and -not $installing -and $now -ge $script:LaunchAfter) {
         $head = $script:Queue[0]
         if ($now -ge $head.NotBefore) {
             $script:Queue.RemoveAt(0)
@@ -4988,7 +5063,7 @@ function Update-Telemetry($procs) {
             $script:pnlRunningSummary.Invalidate()
         }
     }
-    if ($script:btnAcctStopAll -and -not $script:btnAcctStopAll.IsDisposed) { $script:btnAcctStopAll.Enabled = ($n -gt 0) }
+    if ($script:btnAcctStopAll -and -not $script:btnAcctStopAll.IsDisposed) { $script:btnAcctStopAll.Enabled = ($n -gt 0 -or $script:Queue.Count -gt 0 -or $script:Pending.Count -gt 0 -or $script:Due.Count -gt 0) }
     if ($script:btnClientCloseAll -and -not $script:btnClientCloseAll.IsDisposed) { $script:btnClientCloseAll.Enabled = ($n -gt 0) }
 }
 
@@ -5333,7 +5408,7 @@ function Invoke-EditAccount($a) {
         foreach ($kind in 'account/', 'raid/account/', 'food/account/') {
             if ($script:BossNext.ContainsKey("$kind$old")) { $script:BossNext["$kind$($r.Name)"] = $script:BossNext["$kind$old"]; $script:BossNext.Remove("$kind$old") }
         }
-        foreach ($p in $script:Pending) { if ($p.Name -eq $old) { $p.Name = $r.Name } }
+        foreach ($p in @($script:Pending) + @($script:StoppedLaunches)) { if ($p.Name -eq $old) { $p.Name = $r.Name } }
         foreach ($q in $script:Queue) { if ($q.Name -eq $old) { $q.Name = $r.Name } }
     }
     Save-Config
@@ -5949,18 +6024,7 @@ function Build-Form {
         $r = Show-AccountDialog $null
         if ($r) { [void]$script:Accounts.Add($r); Save-Config; Set-Saved $r.Name; Rebuild-MacroRows $true; Write-Log "Added account '$($r.Name)'." }
     })
-    $script:btnAcctStopAll.Add_Click({
-        $n = @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue).Count
-        if ($n -or $script:Queue.Count -or $script:Pending.Count -or $script:Due.Count) {
-            $msg = if ($n) { "$(if ($n -eq 1) { 'Close the 1 open Roblox client?' } else { "Close all $n Roblox clients?" })`n`nWaiting launches and rejoins are cancelled too." }
-            else { 'No Roblox client is open. Cancel all waiting launches and rejoins?' }
-            $ans = [System.Windows.Forms.MessageBox]::Show($msg, 'Multi Roblox', 'YesNo', 'Question', 'Button2')
-            if ($ans -ne 'Yes') { return }
-        }
-        $script:Bindings.Clear(); $script:Due.Clear(); $script:Pending.Clear(); $script:Queue.Clear()
-        Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        Write-Log 'Closed all Roblox clients.'
-    })
+    $script:btnAcctStopAll.Add_Click({ Invoke-StopAll })
     $bLaunchAll.Add_Click({ Start-AllAccounts $true })
 
     $script:btnClientClose.Add_Click({
@@ -5970,7 +6034,7 @@ function Build-Form {
             try { Stop-Process -Id $id -Force -ErrorAction Stop; Write-Log "Closed client PID $id." } catch { Write-Log "Could not close PID ${id}: $($_.Exception.Message)" }
         }
     })
-    $script:btnClientCloseAll.Add_Click({ $script:btnAcctStopAll.PerformClick() })
+    $script:btnClientCloseAll.Add_Click({ Invoke-StopAll })   # not PerformClick on Stop all: it is hidden on this page, and a hidden button ignores that
     $bTile.Add_Click({ try { [void](Invoke-Tile) } catch { Write-Log $_.Exception.Message } })
 
     $script:copyResetTimer = New-Object System.Windows.Forms.Timer; $script:copyResetTimer.Interval = 1200
