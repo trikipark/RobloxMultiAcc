@@ -6065,7 +6065,7 @@ function Build-Form {
     $script:btnPauseMacros.Margin = New-Object System.Windows.Forms.Padding(0, 5, 6, 0)
     $script:btnPauseMacros.Add_Click({ Set-MacrosPaused (-not $script:Cfg.MacrosPaused) })
     Update-PauseUi
-    $titleRight.Controls.AddRange(@($script:btnPauseMacros, $script:btnInstallUpdate, $btnMin, $script:btnMax, $btnCls))
+    $titleRight.Controls.AddRange(@($script:btnInstallUpdate, $script:btnPauseMacros, $btnMin, $script:btnMax, $btnCls))
     $titleBar.Controls.Add($titleLeft); $titleBar.Controls.Add($titleRight)
     $form.Controls.Add($titleBar)
 
