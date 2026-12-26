@@ -6,7 +6,8 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - Lists running clients (RAM, uptime, priority) and lets you close or tile them.
 - Accounts = a browser profile signed in to Roblox + a game to join. **Launch** opens the game in that profile.
 - **Launch all** checks the first window for 8 seconds on a normal cold start, then waits 2 seconds after identifying each client before launching the next. An installer or replacement first window keeps the longer startup checks. Account delays still apply.
-- Auto-rejoin when a client closes or disconnects.
+- Auto-rejoin when a client closes, disconnects or freezes.
+- **Pause macros** in the title bar stops every macro at once, so you can use the mouse.
 - Closes each account's browser window once its game has opened (switch next to the auto-rejoin setting), so your desktop stays tidy.
 - If the game page opens but Roblox doesn't start, it refreshes the page (F5) after 12 s, up to twice.
 - **Auto Boss Rush (1h)** checks each selected account separately and starts a ready rush with AutoHotkey v2.
@@ -45,11 +46,26 @@ Select a screen and click **Tile windows** to arrange clients in launch order. W
 
 To tile existing games on the primary screen without restarting the manager, double-click **Tile Now.bat**. It runs once and exits.
 
+## Pause macros
+
+Click **Pause macros** in the title bar, on any page, to stop Boss Rush, raids, Auto Feed, Pixelmas and Anti-AFK. A macro that is clicking stops right away. The button turns into **Resume macros**.
+
+- Timers keep counting, so anything that came due starts soon after you resume.
+- Launching, auto-rejoin and Multi-instance carry on. Automatic tiling waits until you resume.
+- Anti-AFK is paused too, so a long pause can get idle accounts disconnected.
+- The pause is remembered when you close the manager.
+
+## Frozen games
+
+A game whose window stops answering Windows shows **Not responding** in red, and macros skip it. After about a minute the manager closes it and auto-rejoin brings it back. If it answers before that, nothing happens.
+
+This needs a game launched from the manager, with **Rejoin after disconnect** and the account's own rejoin on. Otherwise the game stays open and only its status changes.
+
 ## Boss Rush
 
 **Required before enabling Auto Boss Rush:** Start every account in **Infinite** mode, including accounts set to raid after Boss Rush. Close the menus and check that the gold **WAVE** heading and **Play** button are visible in each window. Any wave works, including Wave 1 after a loss.
 
-Automatic checks require [AutoHotkey v2](https://www.autohotkey.com/) (64-bit) in its default location. Keep all the top-level scripts together. The manager itself runs without AutoHotkey.
+Automatic checks require [AutoHotkey v2](https://www.autohotkey.com/) (64-bit) in its default location. Keep all the top-level scripts and the `fonts` folder together. The manager itself runs without AutoHotkey.
 
 **Upgrading from older versions?** Automatic mode recognizes specific game menus and uses a separate timer for each selected account. Legacy configurations start with Auto Boss Rush off until you enable it.
 
@@ -141,6 +157,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Food.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FpsCap.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mute.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdate.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Frozen.ps1
 ```
 
 The scheduler test simulates four clients across three hourly cycles, including restarts and retries. The raid test requires AutoHotkey v2 and builds synthetic frames from the bundled label samples. It checks all three tabs, Normal through Nightmare to Abyss, the Auto Raid guard and the two Leave Raid clicks. It cannot check actual game rendering or timing. The Pixelmas test plays through a pretend event menu at three window sizes, with ignored clicks and an unknown difficulty.
@@ -153,11 +170,13 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - `CloseBrowser` (default `true`): close the account's browser window after its game opens. Same as the switch.
 - `BossRush` (default `false`) enables automatic checks. `BossNext` holds UTC deadlines in ticks by account and by process ID plus start time. This preserves cooldowns across rejoins and manager restarts while the same client stays open. Each account entry also stores `BossRush` (`true`/`false`) to opt in or out of automatic Boss Rush and Raid checks.
 - `AutoFeed` (default `false`) is the Feed switch. Each account stores `Food` (hours, 0 = off) and `FoodType` (1-10, in Food Bag order).
+- `MacrosPaused` (default `false`) is the Pause macros button.
 - `Pixelmas` (default `false`) is the Auto raid switch on the Pixelmas tab. Each account's own `Pixelmas` (default `true`) says whether it joins.
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
 
 ## Notes
+- The window uses the Inter font from the `fonts` folder (its license is in there too). Without it the manager falls back to Segoe UI. Names with letters Inter lacks, such as Thai, Korean or emoji, use a matching Windows font.
 - Antivirus / SmartScreen may warn about an unsigned script; that is expected.
 - Closing the manager turns the multi-instance lock off (running clients keep running).
 - Opening the manager while it is already open brings the open window forward.

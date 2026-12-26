@@ -287,3 +287,35 @@ foreach ($case in @(@(50, 30), @(51, 30), @(52, 0.5), @(53, 5), @(54, 2), @(55, 
     if (($script:LastActivity['Test1'] -eq $idle) -ne ($case[0] -in 13, 15, 51, 52, 53, 58)) { throw "Code $($case[0]): wrong anti-AFK activity" }
 }
 Write-Host 'Pixelmas scheduling checks passed'
+
+# A frozen window is left alone by every macro until it answers again.
+$script:BossNext = @{}
+$script:RaidChecks = @{}
+$script:TestAccounts['Test1'] = @{ BossRush = $true; NewAccount = $true; Food = 1 }
+$script:LastActivity = @{ Test1 = $idle }
+$one = @($clients[0])
+$script:Logs = @{ 1 = @{ HungTicks = 1 } }
+if ((Get-BossTarget $one $now $true $true $true) -or (Get-AfkTarget $one $now)) { throw 'Used a frozen window' }
+$script:Logs[1].HungTicks = 0
+if (!(Get-BossTarget $one $now $true $true $true) -or !(Get-AfkTarget $one $now)) { throw 'Skipped a window that answers again' }
+Write-Host 'Frozen window checks passed'
+
+# Pause macros: nothing may even look for a window to use. Your own clicks still count as activity.
+Add-Type 'public static class Tiler { public static bool Down; public static long Foreground() { return 1; } public static bool KeyDown(int vk) { return Down; } }'
+$Snapshot = $null
+$script:Boss = @{ Running = $false; Recording = $false }
+$script:InstallerBusy = $false
+$script:chkBoss = $script:chkFood = $script:chkPixelmas = @{ Checked = $true }
+$script:Looked = ''
+function Sync-BossLayout { $script:Looked += 'macro '; return $false }
+function Get-AfkTarget { $script:Looked += 'afk '; return $null }
+$script:Cfg = @{ MacrosPaused = $true }
+Update-BossSchedule $one; Update-AfkSchedule $one
+if ($script:Looked) { throw "Ran while paused: $script:Looked" }
+[Tiler]::Down = $true
+Update-AfkSchedule $one
+if ($script:LastActivity['Test1'] -eq $idle) { throw 'Ignored your clicks while paused' }
+$script:Cfg.MacrosPaused = $false
+Update-BossSchedule $one; Update-AfkSchedule $one
+if ($script:Looked -ne 'macro afk ') { throw "Did not resume: $script:Looked" }
+Write-Host 'Pause macros checks passed'

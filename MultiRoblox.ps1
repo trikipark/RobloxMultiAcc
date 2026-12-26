@@ -21,7 +21,7 @@ $script:ConfigPath = Join-Path $PSScriptRoot 'config.json'
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
                        RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
-                       BossRush = $false; AutoFeed = $false; Pixelmas = $false; ActiveMacro = 'apl' }
+                       BossRush = $false; AutoFeed = $false; Pixelmas = $false; ActiveMacro = 'apl'; MacrosPaused = $false }
 $script:ActivePage       = 'accounts'
 $script:AplSubTab        = 'bossrush'
 $script:SidebarCollapsed = $false
@@ -42,6 +42,7 @@ $script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; La
 . (Join-Path $PSScriptRoot 'AutoUpdate.ps1')
 . (Join-Path $PSScriptRoot 'FpsCap.ps1')
 . (Join-Path $PSScriptRoot 'Mute.ps1')
+. (Join-Path $PSScriptRoot 'Frozen.ps1')
 $script:InTick     = $false
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
@@ -126,6 +127,7 @@ if ($script:HasBundledInter) {
         Bold10 = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
     }
 }
+$script:F.NameBox = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)   # typing a name with letters Inter lacks
 $script:Font     = $script:F.Reg12
 $script:FontBold = $script:F.Semi12
 $script:FontMono = $script:F.Reg12
@@ -206,6 +208,10 @@ public static class Tiler {
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+    // Windows' own "Not responding": the window has not answered for 5 seconds. Returns at once, unlike Process.Responding.
+    public static bool IsHung(long hwnd) { return IsHungAppWindow(new IntPtr(hwnd)); }
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
@@ -291,8 +297,10 @@ public static class Tiler {
     public static void Place(IntPtr hwnd, int x, int y, int w, int h, bool bringForward) {
         IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
-            if (IsIconic(hwnd) || IsZoomed(hwnd)) ShowWindow(hwnd, 9);          // SW_RESTORE
+            bool hung = IsHungAppWindow(hwnd);   // moving a frozen window waits until it answers, so only leave it the request
+            if (IsIconic(hwnd) || IsZoomed(hwnd)) { if (hung) ShowWindowAsync(hwnd, 9); else ShowWindow(hwnd, 9); }   // SW_RESTORE
             uint flags = 0x0010 | 0x0040; // NOACTIVATE | SHOWWINDOW
+            if (hung) flags |= 0x4000; // ASYNCWINDOWPOS
             if (!bringForward) flags |= 0x0004; // NOZORDER; otherwise use HWND_TOP
             if (!SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, flags)) throw new InvalidOperationException("Could not tile Roblox window " + hwnd);
         } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
@@ -330,7 +338,7 @@ function Import-Config {
     try {
         $j = Get-Content -LiteralPath $script:ConfigPath -Raw | ConvertFrom-Json
         if ($null -eq $j) { throw 'config.json is empty' }
-        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'AutoFeed', 'Pixelmas') {
+        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'AutoFeed', 'Pixelmas', 'MacrosPaused') {
             if ($null -eq $j.$k -or ($script:Cfg[$k] -isnot [bool] -and $null -eq ($j.$k -as [double]))) { continue }   # a number that isn't one keeps its default
             $script:Cfg[$k] = $j.$k
         }
@@ -374,7 +382,7 @@ function Save-Config {
     $o = @{ LowPriority = [bool]$script:chkPrio.Checked; Rejoin = [bool]$script:chkRejoin.Checked
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
-            BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; Pixelmas = [bool]$script:chkPixelmas.Checked; ActiveMacro = [string]$script:Cfg.ActiveMacro; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
+            BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; Pixelmas = [bool]$script:chkPixelmas.Checked; ActiveMacro = [string]$script:Cfg.ActiveMacro; MacrosPaused = [bool]$script:Cfg.MacrosPaused; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
             FpsOriginal = $script:FpsOriginal; VolumeOriginal = $script:VolumeOriginal
             Accounts = @($script:Accounts) }
     $tmp = "$($script:ConfigPath).tmp"
@@ -402,7 +410,7 @@ function Get-LogSource($msg) {
 
 function Write-Log($msg) {
     if ($TileOnly) { Write-Host $msg; return }
-    $color = if ($msg -match 'error|failed|[Cc]ould not|unconfirmed|unverified|interrupted|disconnected|not found|giving up|no stable|no profile|lock is OFF|holds the lock') { $script:C.Red }
+    $color = if ($msg -match 'error|failed|[Cc]ould not|unconfirmed|unverified|interrupted|disconnected|not found|giving up|is frozen|no stable|no profile|lock is OFF|holds the lock') { $script:C.Red }
              elseif ($msg -match 'is running \(PID|Start Rush clicked|raid HUD detected|raid started|lock acquired|Update installed|Added account|clicked Play and closed menu|: ate \d|Saved account') { $script:C.Green }
              elseif ($msg -match 'Warning|waiting for|resting|nothing eaten|: no .+ left to eat|paused|no client|no Play button|no Pixelmas button|no Roblox|Rejoining|refreshed|installer|disappeared|Update available|left its browser|Closed |Stopped ') { $script:C.Amber }
              else { $script:C.Fg }
@@ -1035,6 +1043,49 @@ public static class Skin {
         return tf;
     }
 
+    static System.Windows.Media.FormattedText LayOut(string text, System.Windows.Media.Typeface tf, double px, System.Windows.Media.Brush brush) {
+        System.Windows.Media.FormattedText ft = new System.Windows.Media.FormattedText(
+            text,
+            CultureInfo.CurrentUICulture,
+            System.Windows.FlowDirection.LeftToRight,
+            tf,
+            px,
+            brush,
+            new System.Windows.Media.NumberSubstitution(),
+            System.Windows.Media.TextFormattingMode.Display,
+            1.0);
+        ft.MaxLineCount = 1;
+        return ft;
+    }
+
+    // True when the font has no letters for part of the text, such as Thai, Korean or emoji in an account name.
+    // Windows has no substitutes listed for the bundled font, so GDI draws those far too small. WPF picks a fitting font.
+    static bool NeedsFallback(string text, string fam, int weight) {
+        int first = 0;
+        while (first < text.Length && text[first] < 0x7F) first++;
+        if (first == text.Length) return false;
+        try {
+            System.Windows.Media.GlyphTypeface gt;
+            if (!GetTypeface(fam, weight).TryGetGlyphTypeface(out gt)) return false;
+            for (int i = first; i < text.Length; i++) {
+                int code = text[i];
+                if (char.IsSurrogatePair(text, i)) { code = char.ConvertToUtf32(text, i); i++; }
+                if (!gt.CharacterToGlyphMap.ContainsKey(code)) return true;
+            }
+        } catch { }
+        return false;
+    }
+
+    // The substitutes have no medium, and their regular looks thin next to Inter Medium.
+    static int FallbackWeight(int weight) { return weight == 500 ? 600 : weight; }
+
+    public static bool NeedsFallback(string text, Font font) {
+        if (string.IsNullOrEmpty(text) || font == null) return false;
+        string fam; double px; int weight;
+        ResolveFont(font, out fam, out px, out weight);
+        return NeedsFallback(text, fam, weight);
+    }
+
     static Bitmap RenderDirectWriteBitmap(string text, string fam, double px, int weight, Color color, Color bgColor, int truncW) {
         System.Windows.Media.Typeface tf = GetTypeface(fam, weight);
         bool useClearType = (bgColor.A == 255);
@@ -1043,17 +1094,7 @@ public static class Skin {
             : System.Windows.Media.Brushes.White;
         if (useClearType) fgBrush.Freeze();
 
-        System.Windows.Media.FormattedText ft = new System.Windows.Media.FormattedText(
-            text,
-            CultureInfo.CurrentUICulture,
-            System.Windows.FlowDirection.LeftToRight,
-            tf,
-            px,
-            fgBrush,
-            new System.Windows.Media.NumberSubstitution(),
-            System.Windows.Media.TextFormattingMode.Display,
-            1.0);
-        ft.MaxLineCount = 1;
+        System.Windows.Media.FormattedText ft = LayOut(text, tf, px, fgBrush);
         if (truncW > 0) {
             ft.MaxTextWidth = truncW;
             ft.Trimming = System.Windows.TextTrimming.CharacterEllipsis;
@@ -1276,9 +1317,10 @@ public static class Skin {
         Bitmap bmp;
         if (!TextBmpCache.TryGetValue(key, out bmp)) {
             EvictCacheIfNeeded();
-            bmp = (bgColor.A == 255 && font != null)
+            bool fallback = NeedsFallback(text, fam, weight);
+            bmp = (bgColor.A == 255 && font != null && !fallback)
                 ? RenderGdiClearTypeBitmap(text, font, color, bgColor, truncW)
-                : RenderDirectWriteBitmap(text, fam, px, weight, color, Color.Transparent, truncW);
+                : RenderDirectWriteBitmap(text, fam, px, fallback ? FallbackWeight(weight) : weight, color, bgColor.A == 255 ? bgColor : Color.Transparent, truncW);
             TextBmpCache[key] = bmp;
             TextBmpOrder.Enqueue(key);
         }
@@ -1370,7 +1412,9 @@ public static class Skin {
                 int w;
                 if (!WidthCache.TryGetValue(key, out w)) {
                     if (WidthCache.Count >= MaxWidthCache) WidthCache.Clear();
-                    w = MeasureGdiExact(text, font).Width;
+                    w = NeedsFallback(text, fam, weight)
+                        ? (int)Math.Ceiling(LayOut(text, GetTypeface(fam, FallbackWeight(weight)), px, System.Windows.Media.Brushes.White).WidthIncludingTrailingWhitespace)
+                        : MeasureGdiExact(text, font).Width;
                     WidthCache[key] = w;
                 }
                 return w;
@@ -4087,6 +4131,7 @@ $script:Icons = @{
     'mute'           = @('M 11 5 L 6 9 L 2 9 L 2 15 L 6 15 L 11 19 Z M 22 9 L 16 15 M 16 9 L 22 15', $false, 1.8)
     'stop'           = @('M 6.5 5 L 17.5 5 C 18.3 5 19 5.7 19 6.5 L 19 17.5 C 19 18.3 18.3 19 17.5 19 L 6.5 19 C 5.7 19 5 18.3 5 17.5 L 5 6.5 C 5 5.7 5.7 5 6.5 5 Z', $true, 1.5)
     'launch'         = @('M 6 4 L 20 12 L 6 20 Z', $true, 1.2)
+    'pause'          = @('M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z', $true, 1.2)
     'launch-all'     = @('M 4 5 L 13 12 L 4 19 Z M 12 5 L 21 12 L 12 19 Z', $true, 1.2)
     'tile'           = @('M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 14 14 L 21 14 L 21 21 L 14 21 Z M 3 14 L 10 14 L 10 21 L 3 21 Z', $false, 1.8)
     'users'          = @('M 17 21 L 17 19 C 17 16.79 15.21 15 13 15 L 5 15 C 2.79 15 1 16.79 1 19 L 1 21 M 9 11 C 11.21 11 13 9.21 13 7 C 13 4.79 11.21 3 9 3 C 6.79 3 5 4.79 5 7 C 5 9.21 6.79 11 9 11 Z M 23 21 L 23 19 C 23 17.14 21.73 15.57 20 15.13 M 16 3.13 C 17.73 3.57 19 5.14 19 7 C 19 8.86 17.73 10.43 16 10.87', $false, 1.8)
@@ -4693,6 +4738,10 @@ function Show-AccountDialog($acct) {
     Add-DlgLbl $pnlGen 'Account name' 20 20
     $txtName = New-Object System.Windows.Forms.TextBox; $txtName.BorderStyle = 'None'
     $boxName = New-InputBox $txtName 40; $boxName.Left = 20; $boxName.Width = 380; $boxName.Height = 34; $txtName.Font = $script:F.Semi12; $txtName.Width = 356; $txtName.Top = 9
+    $txtName.Add_TextChanged({ param($s, $e)
+        $font = if ([Skin]::NeedsFallback($s.Text, $script:F.Semi12)) { $script:F.NameBox } else { $script:F.Semi12 }
+        if (-not [object]::ReferenceEquals($s.Font, $font)) { $s.Font = $font }
+    })
     $pnlGen.Controls.Add($boxName)
 
     Add-DlgLbl $pnlGen 'Browser' 20 88
@@ -4940,6 +4989,7 @@ function Wait-Ui($ms) {   # sleeps while keeping the window responsive
 }
 
 function Set-BossUi {
+    if ($script:Cfg.MacrosPaused) { $script:lblBoss.Text = 'All macros are paused. Click Resume macros at the top to continue.'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
     if ($script:Boss.Running) { $script:lblBoss.Text = 'Running Boss Rush / raid / food checks...'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
     if ($script:chkBoss.Checked) {
         $enabledCount = @($script:Accounts | Where-Object { Test-BossRushEnabled $_ }).Count
@@ -4981,17 +5031,23 @@ function Update-Tick {
             if ($st.Path) { $claimed += $st.Path }
         }
         if ($st.Path) { Read-ClientLog $st }
+        if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $st.Hwnd = [long]$p.MainWindowHandle }   # remembered: Windows can hide the real window of a frozen program
+        Update-Frozen $st ([bool]$st.Hwnd -and [Tiler]::IsHung($st.Hwnd)) $now
     }
 
-    # a bound client that stayed open on a disconnect screen: close it so the rejoin logic below brings it back
+    # a bound client that stayed open on a disconnect screen, or froze: close it so the rejoin logic below brings it back
     foreach ($name in @($script:Bindings.Keys)) {
         $b = $script:Bindings[$name]; $st = $script:Logs[$b.Pid]
-        if ($st -and $st.Reason -and -not $st.Killed -and (($now - $st.At).TotalSeconds -ge 8)) {
+        $why = Get-CloseReason $st $now
+        if ($why) {
             $acct = Find-Account $name
             if ($script:chkRejoin.Checked -and $acct -and $acct.Rejoin) {
                 $st.Killed = $true
-                Write-Log "'$name' was disconnected ($($st.Reason)). Closing the client so it can rejoin."
+                Write-Log "'$name' $why. Closing the client so it can rejoin."
                 try { Stop-Process -Id $b.Pid -Force -ErrorAction Stop } catch { }
+            } elseif (-not $st.Reason -and -not $st.FrozenLogged) {
+                $st.FrozenLogged = $true
+                Write-Log "'$name' $why. Rejoin is off for it, so it stays open."
             }
         }
     }
@@ -5143,7 +5199,7 @@ function Update-Tick {
         $acctName = ($script:Bindings.GetEnumerator() | Where-Object { $_.Value.Pid -eq $p.Id } | Select-Object -First 1).Key
         $prio = try { [string]$p.PriorityClass } catch { '?' }
         $lg = $script:Logs[$p.Id]
-        if ($lg -and $lg.Reason) { $state = "Disconnected: $($lg.Reason)"; $stCol = $script:C.Red } else { $state = 'Running'; $stCol = $script:C.Green }
+        if ($lg -and $lg.Reason) { $state = "Disconnected: $($lg.Reason)"; $stCol = $script:C.Red } elseif (Test-Hung $lg) { $state = 'Not responding'; $stCol = $script:C.Red } else { $state = 'Running'; $stCol = $script:C.Green }
         @{ Key = "$($p.Id)"; Tag = @{ Pid = $p.Id }; Color = $stCol
            Cells = @("$($p.Id)", $(if ($acctName) { $acctName } else { '-' }), $up, ('{0} MB' -f [int]($p.WorkingSet64 / 1MB)), $prio, $p.MainWindowTitle, $state) }
     })
@@ -5199,7 +5255,8 @@ function Update-AccountList($procs = $null) {
             $bPid = [int]$script:Bindings[$n].Pid
             $pr = if ($procMap.ContainsKey($bPid)) { $procMap[$bPid] } else { Get-Process -Id $bPid -ErrorAction SilentlyContinue }
             $ramStr = if ($pr) { "$([int]($pr.WorkingSet64 / 1MB)) MB" } else { "PID $bPid" }
-            $status = "Running $dot $ramStr"; $col = $script:C.Green
+            if (Test-Hung $script:Logs[$bPid]) { $status = 'Not responding'; $col = $script:C.Red }
+            else { $status = "Running $dot $ramStr"; $col = $script:C.Green }
         }
         elseif ($isDue) { $s = [int][math]::Max(0, ($script:Due[$n] - $now).TotalSeconds); $status = "Launching in ${s}s"; $col = $script:C.Amber }
         elseif ($isQueued) { $status = 'Queued'; $col = $script:C.Amber }
@@ -5386,6 +5443,30 @@ function Set-ActiveMacro($key) {
     Save-Config
     Update-MacroActiveUi
     Update-BossTimers
+}
+
+# The button in the title bar. It stops a running worker at once and holds every macro until it is clicked again.
+# Timers keep counting, and launching and auto-rejoin are not macros, so they carry on.
+function Set-MacrosPaused([bool]$paused) {
+    $script:Cfg.MacrosPaused = $paused
+    if ($paused) { $script:Boss.Abort = $true }
+    else { $script:BossLayout = $null }   # windows may have been moved meanwhile: tile again, which also leaves a few seconds before the mouse is used
+    Save-Config
+    Write-Log $(if ($paused) { 'All macros paused (Boss Rush, raids, Auto Feed, Pixelmas and Anti-AFK).' } else { 'Macros resumed.' })
+    Update-PauseUi
+    Set-BossUi
+}
+
+function Update-PauseUi {
+    $b = $script:btnPauseMacros
+    if (-not $b -or $b.IsDisposed) { return }
+    $paused = [bool]$script:Cfg.MacrosPaused
+    $icon = $script:Icons[$(if ($paused) { 'launch' } else { 'pause' })]
+    $b.IconData = $icon[0]; $b.IconFilled = [bool]$icon[1]; $b.IconStroke = [single]$icon[2]
+    $b.IsPrimary = $paused   # stands out while everything is on hold
+    $b.Text = if ($paused) { 'Resume macros' } else { 'Pause macros' }
+    $b.FitWidth(); $b.Invalidate()
+    $script:Tips.SetToolTip($b, $(if ($paused) { 'Let the macros use the mouse again' } else { 'Stop every macro now and leave the mouse to you' }))
 }
 
 function Set-ActivePage($pageId) {
@@ -5776,7 +5857,11 @@ function Build-Form {
     $btnCls.Add_Click({ $script:form.Close() })
     $form.Add_Resize({ if ($script:btnMax) { $script:btnMax.IsMaximized = ($script:form.WindowState -eq 'Maximized'); $script:btnMax.Invalidate() } })
     $form.Add_SizeChanged({ if ($script:btnMax) { $script:btnMax.IsMaximized = ($script:form.WindowState -eq 'Maximized'); $script:btnMax.Invalidate() } })
-    $titleRight.Controls.AddRange(@($script:btnInstallUpdate, $btnMin, $script:btnMax, $btnCls))
+    $script:btnPauseMacros = New-GhostBtn 'Pause macros' 'pause'
+    $script:btnPauseMacros.IconSize = 12; $script:btnPauseMacros.Margin = New-Object System.Windows.Forms.Padding(0, 5, 8, 0)
+    $script:btnPauseMacros.Add_Click({ Set-MacrosPaused (-not $script:Cfg.MacrosPaused) })
+    Update-PauseUi
+    $titleRight.Controls.AddRange(@($script:btnInstallUpdate, $script:btnPauseMacros, $btnMin, $script:btnMax, $btnCls))
     $titleBar.Controls.Add($titleLeft); $titleBar.Controls.Add($titleRight)
     $form.Controls.Add($titleBar)
 
@@ -6398,6 +6483,7 @@ function Build-Form {
         if (Enable-Lock) { Write-Log 'Multi-instance lock acquired. Add accounts below, or launch Roblox yourself.' }
         else { Write-Log 'Roblox is already running, so the lock is OFF. Click Multi-instance to close it and turn the lock on.' }
         if ($script:ConfigProblem) { Write-Log $script:ConfigProblem }
+        if ($script:Cfg.MacrosPaused) { Write-Log 'Macros are still paused from last time. Click Resume macros at the top to continue.' }
         Update-LockUi
         try { Update-Tick } catch { Write-Log "Update error: $($_.Exception.Message)" }
         $script:timer.Start()

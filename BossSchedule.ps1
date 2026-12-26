@@ -73,7 +73,7 @@ function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false, $pixelmas
     $raidTarget = $null
     $feedTarget = $null
     foreach ($client in ($clients | Sort-Object { Get-StartTime $_ })) {
-        if ($client.MainWindowHandle -eq [IntPtr]::Zero -or $script:Logs[$client.Id].Reason) { continue }
+        if ($client.MainWindowHandle -eq [IntPtr]::Zero -or $script:Logs[$client.Id].Reason -or $script:Logs[$client.Id].HungTicks) { continue }
         $name = ($script:Bindings.GetEnumerator() | Where-Object { $_.Value.Pid -eq $client.Id } | Select-Object -First 1).Key
         $acct = if ($name) { Find-Account $name } else { $null }
         $rushOn = $rush -and (!$acct -or (Test-BossRushEnabled $acct))
@@ -253,7 +253,7 @@ function Update-BossSchedule($clients) {
     $rush = [bool]$script:chkBoss.Checked
     $feed = [bool]$script:chkFood.Checked
     $pixelmas = [bool]$script:chkPixelmas.Checked
-    if ($Snapshot -or (!$rush -and !$feed -and !$pixelmas) -or $script:Boss.Running -or $script:Boss.Recording) { return }
+    if ($Snapshot -or $script:Cfg.MacrosPaused -or (!$rush -and !$feed -and !$pixelmas) -or $script:Boss.Running -or $script:Boss.Recording) { return }
     if (!(Sync-BossLayout $clients (Get-Date))) { return }
     $target = Get-BossTarget $clients ([datetime]::UtcNow) $rush $feed $pixelmas
     if (!$target) { return }
@@ -310,7 +310,7 @@ function Update-BossSchedule($clients) {
 function Get-AfkTarget($clients, $utc) {
     $idleSpan = [timespan]::FromMinutes(15).Ticks
     foreach ($client in ($clients | Sort-Object { Get-StartTime $_ })) {
-        if ($client.MainWindowHandle -eq [IntPtr]::Zero -or $script:Logs[$client.Id].Reason) { continue }
+        if ($client.MainWindowHandle -eq [IntPtr]::Zero -or $script:Logs[$client.Id].Reason -or $script:Logs[$client.Id].HungTicks) { continue }
         $name = ($script:Bindings.GetEnumerator() | Where-Object { $_.Value.Pid -eq $client.Id } | Select-Object -First 1).Key
         if (!$name) { continue }
         $acct = Find-Account $name
@@ -341,6 +341,7 @@ function Update-AfkSchedule($clients) {
             }
         }
     }
+    if ($script:Cfg.MacrosPaused) { return }   # after the check above, so your own clicks still count as activity
     $target = Get-AfkTarget $clients $utc
     if (!$target) { return }
     if (!(Test-Path $script:BossExe) -or !(Test-Path $script:BossWorker)) { return }
