@@ -5145,12 +5145,15 @@ function Show-TimerDialog([string]$acctName, [string]$kind) {
 
 # How to set up the raid bot (Raid Bot.bat), behind the faint ? on the Anime Pixel Legend page. The README has the same steps.
 $script:RaidGuide = @(
-    @('In Telegram, open @BotFather and send /newbot', 'It gives you a token. Keep it secret.'),
-    @('Double-click Raid Bot.bat in the manager''s folder', 'The first time it creates config.raidbot.json and stops.'),
-    @('Open config.raidbot.json in Notepad', 'Paste the token between the quotes and save.'),
-    @('Start Raid Bot.bat again', 'Send your bot the /admin code that its window shows.'),
-    @('Send /raids to your bot', 'Leave its window open, and do not minimize the games.')
+    @('Click Start bot, then make your bot in the chat that opens', 'Send /newbot, a name, and a username that ends in bot.'),
+    @('Click the token in the answer to copy it', 'The bot sees it by itself. Keep the token secret.'),
+    @('Press Start in your new bot, then send /raids', 'Leave its window open, and do not minimize the games.')
 )
+# Raid Bot.bat does the setup the first time, and only starts the bot after that.
+function Start-RaidBotWindow {
+    try { Start-Process -FilePath (Join-Path $PSScriptRoot 'Raid Bot.bat') -WorkingDirectory $PSScriptRoot; Write-Log 'Raid bot: opened its window' }
+    catch { Write-Log "Raid bot: could not open Raid Bot.bat: $($_.Exception.Message)" }
+}
 function Show-RaidGuide {
     $wide = 420; $foot = 78 + 46 * $script:RaidGuide.Count + 6
     $f = New-Object System.Windows.Forms.Form
@@ -5186,13 +5189,17 @@ function Show-RaidGuide {
     $x.Location = New-Object System.Drawing.Point(($wide - 44), 14); $x.Size = New-Object System.Drawing.Size(24, 24)
     $divFoot = New-Object System.Windows.Forms.Panel
     $divFoot.Location = New-Object System.Drawing.Point(0, $foot); $divFoot.Size = New-Object System.Drawing.Size($wide, 1); $divFoot.BackColor = RGB '#1c1c1c'
+    $close = New-Object SmoothTextButton
+    $close.Text = 'Close'; $close.Font = $script:F.Semi12; $close.AutoSize = $false
+    $close.Size = New-Object System.Drawing.Size(68, 30); $close.Location = New-Object System.Drawing.Point(($wide - 180), ($foot + 12))
+    $close.BackColor = $script:C.Btn; $close.ForeColor = $script:C.Fg; $close.DialogResult = 'Cancel'
+    $close.BorderColor = $script:C.Line; $close.HoverBorderColor = (RGB '#3a3e48'); $close.CornerRadius = 6
     $ok = New-Object SmoothTextButton
-    $ok.Text = 'Close'; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
-    $ok.Size = New-Object System.Drawing.Size(68, 30); $ok.Location = New-Object System.Drawing.Point(($wide - 88), ($foot + 12))
-    $ok.BackColor = $script:C.Btn; $ok.ForeColor = $script:C.Fg; $ok.DialogResult = 'Cancel'
-    $ok.BorderColor = $script:C.Line; $ok.HoverBorderColor = (RGB '#3a3e48'); $ok.CornerRadius = 6
-    $f.Controls.AddRange(@($x, $divFoot, $ok))
-    $f.AcceptButton = $ok; $f.CancelButton = $ok
+    $ok.Text = 'Start bot'; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
+    $ok.Size = New-Object System.Drawing.Size(84, 30); $ok.Location = New-Object System.Drawing.Point(($wide - 104), ($foot + 12))
+    $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::Black; $ok.CornerRadius = 6; $ok.DialogResult = 'OK'
+    $f.Controls.AddRange(@($x, $divFoot, $close, $ok))
+    $f.AcceptButton = $ok; $f.CancelButton = $close
 
     $shade = New-Object System.Windows.Forms.Form
     $shade.FormBorderStyle = 'None'; $shade.StartPosition = 'Manual'; $shade.ShowInTaskbar = $false
@@ -5206,8 +5213,10 @@ function Show-RaidGuide {
         [math]::Max($area.Top,  [math]::Min($shade.Top + [int](($shade.Height - $f.Height) / 2), $area.Bottom - $f.Height))
     )
     $f.Add_Shown({ [void][Popup]::EnableWindow($script:raidGuideDlg.Shade.Handle, $true) })
-    try { $shade.Show($script:form); [void]$f.ShowDialog($shade) }
+    $start = $false
+    try { $shade.Show($script:form); $start = $f.ShowDialog($shade) -eq 'OK' }
     finally { $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate() }
+    if ($start) { Start-RaidBotWindow }
 }
 
 function Invoke-EditMacroTimer([string]$acctName, [string]$kind) {

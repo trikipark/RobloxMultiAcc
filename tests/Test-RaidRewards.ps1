@@ -116,19 +116,55 @@ try {
     $script:Waiting.Clear()
 
 
-    # ---- linking the admin with the code from the bot's window
-    function Invoke-Telegram($method, $body, $picture) { $script:called = "$method $($body.scope.chat_id)" }
+    # ---- setting up, step 1: the token is taken from the clipboard. These stand in for the clipboard, the browser and Telegram.
     function Write-BotLog($message) { }
+    function Write-Host($text) { }
+    function Start-Sleep($Seconds, $Milliseconds) { }
+    function Open-Link($link) { $script:opened = $link }
+    $good = "12345678:$('Ab-_5' * 7)"; $bad = "87654321:$('Zz9_-' * 7)"
+    Assert-Same 'a token alone' (Find-Token $good) $good
+    Assert-Same 'the token in BotFather''s message' (Find-Token "Use this token to access the HTTP API:`n$good`nKeep your token secure") $good
+    foreach ($other in '', 'hello', '12:30', 'https://example.com:8080/a', '12345678:short', "x$good") { Assert-Same "no token in '$other'" (Find-Token $other) '' }
+    $script:copies = New-Object Collections.Queue; $script:copied = "old $good"; $script:count = 0; $script:asked = New-Object Collections.ArrayList
+    function Get-CopyCount {
+        if ($script:started -and $script:copies.Count) { $script:copied = $script:copies.Dequeue(); $script:count++ } elseif ($script:started) { throw 'It waits for more' }
+        $script:started = $true; return $script:count
+    }
+    function Read-Clipboard { return $script:copied }
+    function Invoke-Telegram($method, $body, $picture) {
+        [void]$script:asked.Add("$method $($script:Token)")
+        if ($script:offline) { $script:offline = $false; return [pscustomobject]@{ Ok = $false; Code = 0; Wait = 0; Error = 'no internet' } }
+        $ok = $script:Token -ceq $good
+        return [pscustomobject]@{ Ok = $ok; Code = $(if ($ok) { 200 } else { 401 }); Wait = 0; Error = ''; Result = [pscustomobject]@{ username = 'my_raids_bot' } }
+    }
+    foreach ($copy in 'hello', $bad, "HTTP API:`n$good`nKeep") { $script:copies.Enqueue($copy) }
+    $script:offline = $true; Request-Token
+    Assert-Same 'it opens BotFather' $script:opened 'https://t.me/BotFather?text=/newbot'
+    Assert-Same 'it only asks Telegram about tokens, and again when it was out of reach' ($script:asked -join ',') "getMe $bad,getMe $bad,getMe $good"
+    Assert-Same 'the token is saved in a new file' "$((Get-Content $ConfigPath -Raw | ConvertFrom-Json).Token)" $good
+    [IO.File]::WriteAllText($ConfigPath, '{"Token":"","Admin":"42","RaidAlerts":"mythic"}'); $script:started = $false; $script:copies.Enqueue($good); Request-Token
+    $saved = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+    Assert-Same 'a new token keeps the other settings' "$($saved.Token) $($saved.Admin) $($saved.RaidAlerts)" "$good 42 mythic"
+    Remove-Item function:Start-Sleep
+
+    # ---- step 2: linking the admin with the code from the bot's window
+    function Invoke-Telegram($method, $body, $picture) { $script:called = "$method $($body.scope.chat_id)" }
     [IO.File]::WriteAllText($ConfigPath, '{"Token":"123:abc"}'); $script:Admin = ''; New-AdminCode; $code = $script:AdminCode
     Assert-Same 'the code' ($code -match '^\d{8}$') 'True'
-    Assert-Same 'before linking' (Get-BotReply '/raids' $now '42').Text $script:PrivateText
-    Assert-Same 'a wrong code' "$((Get-BotReply '/admin 1' $now '7').Text) $($script:Admin)" "$($script:PrivateText) "
-    foreach ($i in 1..4) { [void](Get-BotReply '/admin 1' $now '7') }
+    Assert-Same 'before linking' (Get-BotReply '/raids' $now '42').Text $script:LinkText
+    Assert-Same 'a wrong code' "$((Get-BotReply '/admin 1' $now '7').Text) $($script:Admin)" "$($script:LinkText) "
+    foreach ($text in '/start', 'hello', '/raids', '1234', '/start') { [void](Get-BotReply $text $now '7') }
+    Assert-Same 'only codes count as tries' "$($script:AdminTries) $($script:AdminCode -eq $code)" '1 True'
+    foreach ($text in '/start 1', '/admin 1', '/start 1', $(if ($code -eq '00000000') { '11111111' } else { '00000000' })) { [void](Get-BotReply $text $now '7') }
     Assert-Same 'five wrong codes make a new one' ($script:AdminCode -ne $code) 'True'
-    Assert-Same 'the old code is worth nothing' "$((Get-BotReply "/admin $code" $now '7').Text) $($script:Admin)" "$($script:PrivateText) "
+    Assert-Same 'the old code is worth nothing' "$((Get-BotReply "/start $code" $now '7').Text) $($script:Admin)" "$($script:LinkText) "
     Assert-Same 'the code in a group' "$(Get-BotReply "/admin $($script:AdminCode)" $now '')$($script:Admin)" ''
-    $used = $script:AdminCode
-    Assert-Same 'the right code' "$((Get-BotReply "/admin $used" $now '42').Text -match 'You are the admin now') $($script:Admin) $($script:called)" 'True 42 setMyCommands 42'
+    foreach ($way in '/admin ', '') {   # the old way, and the code alone from a phone
+        New-AdminCode; $script:Admin = ''; [void](Get-BotReply "$way$($script:AdminCode)" $now '42')
+        Assert-Same "linking with '$way'" $script:Admin '42'
+    }
+    New-AdminCode; $script:Admin = ''; $script:called = ''; $used = $script:AdminCode
+    Assert-Same 'the Start button' "$((Get-BotReply "/start $used" $now '42').Text -match 'this bot is yours now') $($script:Admin) $($script:called)" 'True 42 setMyCommands 42'
     $saved = Get-Content $ConfigPath -Raw | ConvertFrom-Json
     Assert-Same 'it is saved next to the token' "$($saved.Token) $($saved.Admin)" '123:abc 42'
     Assert-Same 'the code works once' "$((Get-BotReply "/admin $used" $now '7').Text) $($script:Admin)" "$($script:PrivateText) 42"

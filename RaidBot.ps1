@@ -1,5 +1,6 @@
 # Telegram bot that shows its admin what the accounts got from raids. It only looks at the open games: it never clicks or types in them.
 # RaidRewards.ps1 has the answers, RaidWatch.cs and RaidReader.cs read the games. The bot token is in config.raidbot.json, which git ignores.
+# The first start sets everything up: see Request-Token and New-AdminCode.
 param(
     [string]$ConfigPath = "$PSScriptRoot\config.raidbot.json",
     [string]$ApiBase = 'https://api.telegram.org',
@@ -11,6 +12,7 @@ param(
 $script:AllButton = @{ text = 'All raids'; callback_data = 'raid' }   # the last row of every raid card starts with it
 $script:HelpText = "I show what your accounts got from raids.`n`n/raids shows the last 24 hours. I also send you a message when something rare drops."
 $script:PrivateText = 'This bot only answers its owner.'
+$script:LinkText = 'Almost done. Send me the 8 digits from the Raid Bot window on your PC.'
 
 # ---- small helpers that RaidRewards.ps1 uses too
 function New-Reply([string]$text, $buttons = $null, $picture = $null, [string]$caption = '') {
@@ -39,29 +41,79 @@ function Write-BotLog([string]$message) {
     Write-Host "$(Get-Date -Format 'HH:mm:ss')  $message"
 }
 
-# ---- the admin: the one Telegram account that gets answers. It is linked once, with a code that only shows in the bot's window on this computer.
-$script:Admin = ''; $script:AdminCode = ''; $script:AdminTries = 0
+# Changes one setting in config.raidbot.json and keeps the others. The file is made when it is not there yet.
+function Save-Setting([string]$name, [string]$value) {
+    $saved = if (Test-Path -LiteralPath $ConfigPath) { Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { [pscustomobject]@{} }
+    $saved | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force
+    $new = $ConfigPath -replace '\.json$', '.new.json'   # git ignores this name too: it holds the token
+    [IO.File]::WriteAllText($new, (ConvertTo-Json $saved), (New-Object Text.UTF8Encoding $false))
+    Move-Item -LiteralPath $new -Destination $ConfigPath -Force
+}
+
+# ---- setting up, step 1: the token. Only BotFather can make it, so the person copies it there, and the bot takes it from the clipboard.
+function Open-Link([string]$link) { try { Start-Process $link } catch { Write-BotLog "Please open this link yourself: $link" } }
+function Get-CopyCount { return [RaidBot.Clipboard]::GetClipboardSequenceNumber() }   # goes up with everything that is copied
+function Read-Clipboard {
+    foreach ($try in 1..5) { try { return "$(Get-Clipboard -Raw -ErrorAction Stop)" } catch { Start-Sleep -Milliseconds 100 } }   # another program is using it
+    return ''
+}
+# The token in a copied text: BotFather's whole message works too
+function Find-Token([string]$text) { if ($text -match '(?<![\w:-])(\d{6,}:[A-Za-z0-9_-]{30,})') { return $Matches[1] } else { return '' } }
+# Waits until a token is copied that Telegram knows, and saves it. The clipboard is only looked at while this waits, and only for a token.
+function Request-Token {
+    if (!('RaidBot.Clipboard' -as [type])) { Add-Type -Name Clipboard -Namespace RaidBot -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();' }
+    $seen = Get-CopyCount
+    Write-Host "`n  STEP 1 of 2: make your bot`n"
+    Write-Host '  Telegram opens a chat with BotFather. Send it these three messages:'
+    Write-Host '    /newbot'
+    Write-Host '    a name, for example: My raids'
+    Write-Host "    a username that ends in bot, for example: raids_$(Get-Random -Minimum 100000 -Maximum 999999)_bot`n"
+    Write-Host '  Then click the token in its answer to copy it. You do not have to paste it: I see it by myself.'
+    Write-Host "  No Telegram on this PC? Log in on web.telegram.org and open BotFather there.`n"
+    if (Find-Token (Read-Clipboard)) { Write-Host "  You copied a token before I started. To use that one, copy it again.`n" }
+    Open-Link 'https://t.me/BotFather?text=/newbot'
+    Write-BotLog 'Waiting for you to copy the token...'
+    while ($true) {
+        Start-Sleep -Milliseconds 500
+        $count = Get-CopyCount
+        if ($count -eq $seen) { continue }
+        $seen = $count
+        $token = Find-Token (Read-Clipboard)
+        if (!$token) { continue }
+        $script:Token = $token
+        while ($true) {
+            $me = Invoke-Telegram 'getMe' @{}
+            if ($me.Ok -or $me.Code -in 401, 404) { break }
+            Write-BotLog "Telegram problem, trying again: $($me.Error)"
+            Start-Sleep -Seconds ([Math]::Max(5, $me.Wait))
+        }
+        if ($me.Ok) { Save-Setting 'Token' $token; Write-BotLog "Got it, your bot is @$($me.Result.username)."; return }
+        Write-BotLog 'Telegram does not know this token. Copy it once more, all of it.'
+    }
+}
+
+# ---- step 2: the admin, the one Telegram account that gets answers. It is linked once, with a code that only shows in the bot's window
+# on this computer. The Start button behind the bot's link sends that code by itself.
+$script:Admin = ''; $script:AdminCode = ''; $script:AdminTries = 0; $script:BotLink = ''
 # $chat is only filled in for a private chat, and there it is the number of the person's own account.
 function Test-Admin([string]$chat) { return [bool]($chat -and $script:Admin -and $chat -eq $script:Admin) }
 function New-AdminCode {
     $random = New-Object Security.Cryptography.RNGCryptoServiceProvider; $bytes = New-Object byte[] 8
     $random.GetBytes($bytes); $random.Dispose()
     $script:AdminCode = ([BitConverter]::ToUInt64($bytes, 0) % 100000000).ToString('00000000'); $script:AdminTries = 0
-    Write-BotLog "To link the bot to you, send this to it from your own Telegram: /admin $($script:AdminCode)"
-    Write-BotLog 'The code works once. Do not give it to anybody.'
+    Write-Host "`n  STEP 2 of 2: press Start in your bot`n"
+    Write-Host "  It opens in Telegram: $($script:BotLink)?start=$($script:AdminCode)"
+    Write-Host "  On your phone instead? Open your bot there and send it $($script:AdminCode)"
+    Write-Host "  The code works once and makes the bot yours, so do not give it to anybody.`n"
 }
 # Shows /raids in the menu of the admin's chat only
 function Set-AdminMenu {
     [void](Invoke-Telegram 'setMyCommands' @{ commands = @(, @{ command = 'raids'; description = 'What your accounts got from raids' }); scope = @{ type = 'chat'; chat_id = [long]$script:Admin } })
 }
 function Save-Admin([string]$chat) {
-    $saved = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $saved | Add-Member -NotePropertyName Admin -NotePropertyValue $chat -Force
-    $new = $ConfigPath -replace '\.json$', '.new.json'   # git ignores this name too: it holds the token
-    [IO.File]::WriteAllText($new, (ConvertTo-Json $saved), (New-Object Text.UTF8Encoding $false))
-    Move-Item -LiteralPath $new -Destination $ConfigPath -Force
+    Save-Setting 'Admin' $chat
     $script:Admin = $chat; $script:AdminCode = ''
-    Write-BotLog 'The admin is linked.'
+    Write-BotLog 'All set: the bot is yours. Send it /raids, and leave this window open.'
     Set-AdminMenu
 }
 
@@ -74,11 +126,13 @@ function Get-BotReply([string]$text, [datetime]$nowUtc, [string]$chat = '') {
         if ($command -in 'raids', 'raid', 'rewards') { return Get-RaidReply $nowUtc }
         return New-Reply $script:HelpText @(, @($script:RaidButton))
     }
-    if ($command -eq 'admin' -and $rest -and $script:AdminCode) {
-        if ($rest -eq $script:AdminCode) { Save-Admin $chat; return New-Reply "You are the admin now. Only you get answers.`n`n$($script:HelpText)" @(, @($script:RaidButton)) }
+    if (!$script:AdminCode) { return New-Reply $script:PrivateText }
+    # The Start button sends /start and the code; somebody on their phone sends the code alone
+    if ($rest -and ($command -in 'start', 'admin' -or (!$command -and $rest -match '^\d{8}$'))) {
+        if ($rest -eq $script:AdminCode) { Save-Admin $chat; return New-Reply "Done, this bot is yours now. It only answers you.`n`n$($script:HelpText)" @(, @($script:RaidButton)) }
         if (++$script:AdminTries -ge 5) { New-AdminCode }
     }
-    return New-Reply $script:PrivateText
+    return New-Reply $script:LinkText
 }
 
 # The reply to a tapped button, or $null when it is not the admin or the button is unknown.
@@ -223,10 +277,14 @@ function Disable-WindowSelect {
 }
 
 function Start-RaidBot {
-    if (!(Test-Path -LiteralPath $ConfigPath)) { Set-Content -LiteralPath $ConfigPath -Value "{`r`n  `"Token`": `"`"`r`n}" -Encoding UTF8 }
-    try { $saved = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json; $script:Token = "$($saved.Token)".Trim(); $script:Admin = "$($saved.Admin)".Trim(); if ("$($saved.RaidAlerts)" -in 'best', 'mythic', 'off') { $script:RaidAlerts = "$($saved.RaidAlerts)" } }
-    catch { Write-BotLog "Could not read $ConfigPath. The token has to stay between the quotes."; return 2 }
-    if ($script:Token -notmatch '^\d+:[\w-]{30,}$') { Write-BotLog "Paste the token from @BotFather between the quotes in $ConfigPath, save it, and start me again."; return 2 }
+    # Two of them would take each other's messages
+    $script:Lock = New-Object Threading.Mutex $false, "RaidBot-$(Get-Sum ([Text.Encoding]::UTF8.GetBytes($ConfigPath.ToLowerInvariant())))"
+    $free = try { $script:Lock.WaitOne(0) } catch { $true }   # the last one was closed without letting go
+    if (!$free) { Write-BotLog 'The raid bot is already running in another window.'; return 5 }
+    if (Test-Path -LiteralPath $ConfigPath) {
+        try { $saved = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json; $script:Token = Find-Token "$($saved.Token)"; $script:Admin = "$($saved.Admin)".Trim(); if ("$($saved.RaidAlerts)" -in 'best', 'mythic', 'off') { $script:RaidAlerts = "$($saved.RaidAlerts)" } }
+        catch { Write-BotLog "Could not read $ConfigPath. Delete that file and start me again to set the bot up from the beginning."; return 2 }
+    }
 
     Disable-WindowSelect
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -235,19 +293,28 @@ function Start-RaidBot {
     Add-Type -AssemblyName System.Net.Http
     $script:Http = New-Object System.Net.Http.HttpClient
     $script:Http.Timeout = [TimeSpan]::FromSeconds($PollSeconds + 20)
-    $online = $false
+    $online = $false; $isNew = $false
+    if (!$script:Token) { Request-Token; $isNew = $true }
     while ($true) {
         if (!$online) {
             $me = Invoke-Telegram 'getMe' @{}
             if ($me.Ok) {
-                $online = $true
+                $online = $true; $script:BotLink = "https://t.me/$($me.Result.username)"
                 Write-BotLog "Online as @$($me.Result.username). Close this window to stop."
-                if ($script:Admin -match '^\d+$') { Set-AdminMenu } elseif (!$script:AdminCode) { $script:Admin = ''; New-AdminCode }
+                if ($script:Admin -match '^\d+$') {
+                    Set-AdminMenu
+                    if ($isNew) { Write-BotLog 'Press Start in your new bot, or it cannot write to you.'; Open-Link $script:BotLink }
+                } else { $script:Admin = ''; New-AdminCode; Open-Link "$($script:BotLink)?start=$($script:AdminCode)" }
             } else { $script:Problem = $me }
         }
         if ($script:Problem) {
             $answer = $script:Problem; $script:Problem = $null
-            if ($answer.Code -in 401, 404) { Write-BotLog 'Telegram refused the token. Check it with @BotFather.'; return 3 }
+            if ($answer.Code -in 401, 404) {
+                Write-BotLog 'Telegram does not know the saved token any more, so I need a new one.'
+                Request-Token
+                $online = $false; $isNew = $true; $script:Poll = $null; $script:Offset = 0; $script:Waiting.Clear()   # it can be another bot
+                continue
+            }
             if ($answer.Code -eq 409) { Write-BotLog 'This bot is already running somewhere else. Close the other one first.'; return 4 }
             Write-BotLog "Telegram problem, trying again: $($answer.Error)"
             if (!$script:Waiting.Count) { Start-Sleep -Seconds ([Math]::Max(5, $answer.Wait)) }

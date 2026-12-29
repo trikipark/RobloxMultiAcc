@@ -119,13 +119,17 @@ When the event ends, turn **Auto raid** off.
 
 A small Telegram bot of your own that shows what your accounts won in raids, so you can check from your phone. It is optional and runs in its own window next to the manager.
 
-1. In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` and follow the steps. It gives you a token. Keep it secret: whoever has it controls the bot.
-2. Double-click `Raid Bot.bat`. The first time it creates `config.raidbot.json` and stops.
-3. Open `config.raidbot.json` in Notepad, paste the token between the quotes, save, and start `Raid Bot.bat` again.
-4. The window shows a line like `/admin 12345678`. Send that to your bot from your own Telegram. From then on the bot only answers you.
-5. Send `/raids`.
+1. Double-click `Raid Bot.bat`, or click the faint **?** next to **Active** on the **Anime Pixel Legend** page and then **Start bot**. Telegram opens a chat with BotFather: send `/newbot`, a name, and a username that ends in `bot`.
+2. Click the token in BotFather's answer to copy it. The bot sees it by itself, so there is nothing to paste. Keep the token secret: whoever has it controls the bot.
+3. Your new bot opens. Press **Start**, then send `/raids`. From then on the bot only answers you.
 
-The manager has these steps too: the faint **?** next to **Active** on the **Anime Pixel Legend** page.
+You only do this once. After that, `Raid Bot.bat` or **Start bot** just starts the bot.
+
+- While it waits for the token, the bot looks at what you copy, and only for a token. After that it does not look at the clipboard any more.
+- No Telegram on the PC? Log in on [web.telegram.org](https://web.telegram.org) and open [@BotFather](https://t.me/BotFather) there.
+- To press Start on your phone, open your bot there and send it the 8 digits from the Raid Bot window.
+
+What it does:
 
 - `/raids` shows raids won, gems, scrolls, and what was kept and salvaged, for the last hour, 24 hours or 7 days, for all accounts or one.
 - **Kept items** lists every item that was not salvaged, with its grade and stats.
@@ -207,7 +211,7 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
 
-`config.raidbot.json` (git-ignored) belongs to the raid bot: `Token`, `Admin` (your Telegram account, linked with the code) and `RaidAlerts` (`best`, `mythic` or `off`).
+`config.raidbot.json` (git-ignored) belongs to the raid bot: `Token`, `Admin` (your Telegram account, linked by the Start button) and `RaidAlerts` (`best`, `mythic` or `off`).
 
 To let a second copy of the manager use the same settings, put a `config.path.json` (git-ignored) next to its script: `{"Path": "C:/path/to/config.json"}`. Write `/` or `\\` in the path, not a single `\`. A relative path starts at the script's folder. If the file cannot be used, the log says so.
 
