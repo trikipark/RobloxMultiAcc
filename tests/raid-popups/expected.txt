@@ -1,0 +1,13 @@
+popup01	Siege Golem	Abyss	Shroud of the Supreme	Legendary	150	1950	4 Large XP Scrolls	+653 HP, +11.1% Defense, +6.2% Dodge
+popup02	Siege Golem	Abyss	Tome of the Dead	Legendary	150	1950	4 Large XP Scrolls	+39.3% Special DMG, +26.2% Energy, +25 ATK
+popup03	Siege Golem	Abyss	Crimson Core	Legendary	150	1950	4 Large XP Scrolls	+865 HP, +29 ATK, +2.3% Lifesteal
+popup04	Siege Golem	Abyss	Frostbite Katana	Mythic	0	1950	4 Large XP Scrolls	+48 ATK, +21.4% Crit, +40.2% Crit DMG, +9.6% ATK Speed	B 56%
+popup05	Owl Empress	Abyss	Bandage Wraps	Legendary	150	2607	4 Large XP Scrolls	+36 ATK, +18% Crit, +9.7% ATK Speed
+popup06	Owl Empress	Abyss	Flower Shawl	Legendary	150	2607	4 Large XP Scrolls	+597 HP, +9.2% Defense, +20.6% Healing
+popup07	Owl Empress	Abyss	Flower Shawl	Legendary	150	2145	4 Large XP Scrolls	+778 HP, +12.6% Defense, +17.6% Healing
+popup08	Owl Empress	Abyss	Bandage Wraps	Legendary	150	2145	4 Large XP Scrolls	+30 ATK, +15.9% Crit, +11.7% ATK Speed
+popup09	Siege Golem	Abyss	Shroud of the Supreme	Legendary	150	2145	4 Large XP Scrolls	+910 HP, +13.2% Defense, +6.6% Dodge
+popup10	Siege Golem	Abyss	Crimson Core	Legendary	150	2145	4 Large XP Scrolls	+875 HP, +25 ATK, +2.3% Lifesteal
+popup11	Siege Golem	Abyss	Crimson Core	Legendary	0	1950	4 Large XP Scrolls	+905 HP, +32 ATK, +3.5% Lifesteal	S 92%
+popup12	Owl Empress	Abyss	Crystal Cloak	Mythic	0	2145	4 Large XP Scrolls	+751 HP, +12.8% Defense, +32 ATK, +2.4% Lifesteal	C 32%
+popup13	Siege Golem	Abyss	Tome of the Dead	Legendary	0	1950	4 Large XP Scrolls	+42% Special DMG, +26.2% Energy, +25 ATK	S 92%

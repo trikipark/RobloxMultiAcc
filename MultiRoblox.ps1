@@ -4166,6 +4166,7 @@ $script:Icons = @{
     'arrow-right'    = @('M 5 12 L 19 12 M 12 5 L 19 12 L 12 19', $false, 2.0)
     'check'          = @('M 20 6 L 9 17 L 4 12', $false, 2.2)
     'cancel'         = @('M 18 6 L 6 18 M 6 6 L 18 18', $false, 1.8)
+    'help'           = @('M 12 2 C 17.52 2 22 6.48 22 12 C 22 17.52 17.52 22 12 22 C 6.48 22 2 17.52 2 12 C 2 6.48 6.48 2 12 2 Z M 9.09 9 C 9.55 7.65 10.95 6.8 12.4 7.03 C 13.85 7.27 14.92 8.53 14.92 10 C 14.92 12 11.92 13 11.92 13 M 12 16.9 L 12 17.1', $false, 1.8)
 }
 $script:Tips = New-Object System.Windows.Forms.ToolTip
 $script:Tips.InitialDelay = 200; $script:Tips.ReshowDelay = 50
@@ -5140,6 +5141,73 @@ function Show-TimerDialog([string]$acctName, [string]$kind) {
         $script:EditHoldUntil = [datetime]::MinValue
         $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate()
     }
+}
+
+# How to set up the raid bot (Raid Bot.bat), behind the faint ? on the Anime Pixel Legend page. The README has the same steps.
+$script:RaidGuide = @(
+    @('In Telegram, open @BotFather and send /newbot', 'It gives you a token. Keep it secret.'),
+    @('Double-click Raid Bot.bat in the manager''s folder', 'The first time it creates config.raidbot.json and stops.'),
+    @('Open config.raidbot.json in Notepad', 'Paste the token between the quotes and save.'),
+    @('Start Raid Bot.bat again', 'Send your bot the /admin code that its window shows.'),
+    @('Send /raids to your bot', 'Leave its window open, and do not minimize the games.')
+)
+function Show-RaidGuide {
+    $wide = 420; $foot = 78 + 46 * $script:RaidGuide.Count + 6
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Raid rewards on Telegram'
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.KeyPreview = $true
+    $f.ClientSize = New-Object System.Drawing.Size($wide, ($foot + 55)); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:F.Reg12
+    Enable-DoubleBuffer $f
+    $f.Add_HandleCreated({ param($s, $e) try { $round = 2; [void][DarkTitle]::DwmSetWindowAttribute($s.Handle, 33, [ref]$round, 4) } catch { } })
+    $f.Add_Paint({ param($s, $e)
+        $pen = New-Object System.Drawing.Pen (RGB '#242424')
+        $e.Graphics.DrawRectangle($pen, 0, 0, ($s.Width - 1), ($s.Height - 1)); $pen.Dispose()
+    })
+    # One line of text; New-Label fits its width to the text
+    $addLine = { param($text, $x, $y, $font, $color)
+        $l = New-At (New-Label $text $false) $x $y
+        $l.Font = $font; $l.ForeColor = $color; $l.UseMnemonic = $false; $l.Margin = New-Object System.Windows.Forms.Padding(0)
+        $f.Controls.Add($l)
+    }
+    & $addLine $f.Text 20 16 $script:F.Semi14 $script:C.FgStrong
+    & $addLine 'Shows on your phone what your accounts won in raids.' 20 42 $script:F.Reg12 $script:C.Muted
+    $y = 78; $n = 0
+    foreach ($step in $script:RaidGuide) {
+        $n++
+        & $addLine "$n" 20 $y $script:F.Semi12 $script:C.Dim
+        & $addLine $step[0] 42 $y $script:F.Med12 $script:C.Fg
+        & $addLine $step[1] 42 ($y + 19) $script:F.Reg11 $script:C.Muted
+        $y += 46
+    }
+
+    $x = New-Object SmoothIconButton
+    $x.IconData = $script:Icons['cancel'][0]; $x.IconFilled = $false; $x.IconSize = 14
+    $x.ForeColor = RGB '#a8a8a8'; $x.AccessibleName = 'Close'; $x.DialogResult = 'Cancel'
+    $x.Location = New-Object System.Drawing.Point(($wide - 44), 14); $x.Size = New-Object System.Drawing.Size(24, 24)
+    $divFoot = New-Object System.Windows.Forms.Panel
+    $divFoot.Location = New-Object System.Drawing.Point(0, $foot); $divFoot.Size = New-Object System.Drawing.Size($wide, 1); $divFoot.BackColor = RGB '#1c1c1c'
+    $ok = New-Object SmoothTextButton
+    $ok.Text = 'Close'; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
+    $ok.Size = New-Object System.Drawing.Size(68, 30); $ok.Location = New-Object System.Drawing.Point(($wide - 88), ($foot + 12))
+    $ok.BackColor = $script:C.Btn; $ok.ForeColor = $script:C.Fg; $ok.DialogResult = 'Cancel'
+    $ok.BorderColor = $script:C.Line; $ok.HoverBorderColor = (RGB '#3a3e48'); $ok.CornerRadius = 6
+    $f.Controls.AddRange(@($x, $divFoot, $ok))
+    $f.AcceptButton = $ok; $f.CancelButton = $ok
+
+    $shade = New-Object System.Windows.Forms.Form
+    $shade.FormBorderStyle = 'None'; $shade.StartPosition = 'Manual'; $shade.ShowInTaskbar = $false
+    $shade.BackColor = $script:C.Backdrop; $shade.Opacity = 0.72
+    $shade.Bounds = $script:form.RectangleToScreen($script:form.ClientRectangle)
+    $script:raidGuideDlg = @{ Form = $f; Shade = $shade }
+    $shade.Add_Click({ $script:raidGuideDlg.Form.DialogResult = 'Cancel' })
+    $area = [System.Windows.Forms.Screen]::FromControl($script:form).WorkingArea
+    $f.Location = New-Object System.Drawing.Point(
+        [math]::Max($area.Left, [math]::Min($shade.Left + [int](($shade.Width - $f.Width) / 2), $area.Right - $f.Width)),
+        [math]::Max($area.Top,  [math]::Min($shade.Top + [int](($shade.Height - $f.Height) / 2), $area.Bottom - $f.Height))
+    )
+    $f.Add_Shown({ [void][Popup]::EnableWindow($script:raidGuideDlg.Shade.Handle, $true) })
+    try { $shade.Show($script:form); [void]$f.ShowDialog($shade) }
+    finally { $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate() }
 }
 
 function Invoke-EditMacroTimer([string]$acctName, [string]$kind) {
@@ -6150,6 +6218,12 @@ function Build-Form {
 
     # Macro APL header actions
     $hdrApl = New-HeaderRight
+    # Faint on purpose: only somebody who looks for the raid bot needs it
+    $bRaidGuide = New-IconButton 'help' 'Raid rewards on Telegram: how to set it up'
+    $bRaidGuide.Size = New-Object System.Drawing.Size(26, 26); $bRaidGuide.Margin = New-Object System.Windows.Forms.Padding(0)
+    $bRaidGuide.ForeColor = RGB '#4a4e56'
+    $bRaidGuide.Add_Click({ Show-RaidGuide })
+    $hdrApl.Controls.Add($bRaidGuide)
     $script:btnAplActive = New-GhostBtn 'Active' $null $false $false
     $script:btnAplActive.DotMode = 1; $script:btnAplActive.FitWidth()
     $script:btnAplActive.Add_Click({ Set-ActiveMacro 'apl' })

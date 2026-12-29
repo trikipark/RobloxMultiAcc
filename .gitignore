@@ -2,3 +2,6 @@ config*.json
 config.json.tmp
 backups/
 error.log
+raid-rewards.txt*
+raid-pictures/
+raid-unread/

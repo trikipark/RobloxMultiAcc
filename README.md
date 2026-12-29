@@ -13,6 +13,7 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - If the game page opens but Roblox doesn't start, it refreshes the page (F5) after 12 s, up to twice.
 - **Auto Boss Rush (1h)** checks each selected account separately and starts a ready rush with AutoHotkey v2.
 - **Pixelmas** (limited event) has its own tab on the **Anime Pixel Legend** page and solos the Krampus raid on Blizzard for the accounts you choose.
+- **Raid rewards on Telegram**: an optional bot of your own that shows what your accounts won in raids.
 - **Auto Feed** keeps each account on the food you choose, topping it up or replacing a different one.
 - **Max FPS** gives each account its own frame rate cap.
 - **Mute** starts the accounts you choose with Roblox's volume at 0.
@@ -114,6 +115,26 @@ The worker opens **Pixelmas > Raid**, presses the right arrow until **Blizzard**
 
 When the event ends, turn **Auto raid** off.
 
+## Raid rewards on Telegram
+
+A small Telegram bot of your own that shows what your accounts won in raids, so you can check from your phone. It is optional and runs in its own window next to the manager.
+
+1. In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` and follow the steps. It gives you a token. Keep it secret: whoever has it controls the bot.
+2. Double-click `Raid Bot.bat`. The first time it creates `config.raidbot.json` and stops.
+3. Open `config.raidbot.json` in Notepad, paste the token between the quotes, save, and start `Raid Bot.bat` again.
+4. The window shows a line like `/admin 12345678`. Send that to your bot from your own Telegram. From then on the bot only answers you.
+5. Send `/raids`.
+
+The manager has these steps too: the faint **?** next to **Active** on the **Anime Pixel Legend** page.
+
+- `/raids` shows raids won, gems, scrolls, and what was kept and salvaged, for the last hour, 24 hours or 7 days, for all accounts or one.
+- **Kept items** lists every item that was not salvaged, with its grade and stats.
+- The bot sends a message when an item rarer than Mythic drops, or a Mythic of grade S. The **Messages** button changes that to every Mythic, or off.
+- It counts from the moment you start it, only while its window is open, and keeps eight days.
+- It only looks at the game windows and never clicks. Windows may be covered by others, but **not minimized**.
+- Account names come from the manager, so launch the games from there. Any other game shows as "Game without an account".
+- Each person needs their own bot. Two PCs cannot use the same token at the same time.
+
 ## Auto Feed
 
 Each food lasts one hour, the same food stacks to five, and only one kind runs at a time. Auto Feed needs AutoHotkey v2, like Boss Rush, and works with Boss Rush on or off.
@@ -167,6 +188,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FpsCap.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mute.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdate.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Frozen.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidRewards.ps1
 ```
 
 The scheduler test simulates four clients across three hourly cycles, including restarts and retries. The raid test requires AutoHotkey v2 and builds synthetic frames from the bundled label samples. It checks all three tabs, Normal through Nightmare to Abyss, the Auto Raid guard and the two Leave Raid clicks. It cannot check actual game rendering or timing. The Pixelmas test plays through a pretend event menu at three window sizes, with ignored clicks and an unknown difficulty.
@@ -184,6 +206,8 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - `Pixelmas` (default `false`) is the Auto raid switch on the Pixelmas tab. Each account's own `Pixelmas` (default `true`) says whether it joins.
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
+
+`config.raidbot.json` (git-ignored) belongs to the raid bot: `Token`, `Admin` (your Telegram account, linked with the code) and `RaidAlerts` (`best`, `mythic` or `off`).
 
 To let a second copy of the manager use the same settings, put a `config.path.json` (git-ignored) next to its script: `{"Path": "C:/path/to/config.json"}`. Write `/` or `\\` in the path, not a single `\`. A relative path starts at the script's folder. If the file cannot be used, the log says so.
 
