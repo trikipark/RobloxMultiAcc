@@ -4194,6 +4194,592 @@ public class DarkActionMenuPopup : Form {
         pop.anim.Start();
     }
 }
+
+public static class RaidPalette {
+    public static readonly Color Bg       = Color.FromArgb(0, 0, 0);
+    public static readonly Color CardBg   = Color.FromArgb(12, 12, 12);
+    public static readonly Color RowHover = Color.FromArgb(16, 17, 20);
+    public static readonly Color RowSel   = Color.FromArgb(24, 26, 32);
+    public static readonly Color Line     = Color.FromArgb(29, 31, 36);
+    public static readonly Color RowLine  = Color.FromArgb(24, 26, 30);
+    public static readonly Color Strong   = Color.FromArgb(212, 216, 224);
+    public static readonly Color Text     = Color.FromArgb(200, 204, 212);
+    public static readonly Color Muted    = Color.FromArgb(143, 149, 160);
+    public static readonly Color Label    = Color.FromArgb(132, 138, 148);
+    public static readonly Color Dim      = Color.FromArgb(115, 120, 130);
+    public static readonly Color IconBg   = Color.FromArgb(25, 18, 48);
+
+    static readonly Color[] DivineColors = new Color[] {
+        Color.FromArgb(255, 90, 110),
+        Color.FromArgb(255, 210, 74),
+        Color.FromArgb(95, 240, 138),
+        Color.FromArgb(79, 214, 255),
+        Color.FromArgb(183, 123, 255),
+        Color.FromArgb(255, 150, 220)
+    };
+
+    public static Color DivineColorAt(int index, int count) {
+        if (count <= 1) return DivineColors[0];
+        float t = Math.Max(0f, Math.Min(1f, (float)index / (count - 1)));
+        float pos = t * (DivineColors.Length - 1);
+        int i0 = Math.Min(DivineColors.Length - 2, (int)pos);
+        float f = pos - i0;
+        Color a = DivineColors[i0];
+        Color b = DivineColors[i0 + 1];
+        return Color.FromArgb(
+            (int)Math.Round(a.R + (b.R - a.R) * f),
+            (int)Math.Round(a.G + (b.G - a.G) * f),
+            (int)Math.Round(a.B + (b.B - a.B) * f));
+    }
+
+    public static Brush RarityBrush(string rarity, float x, float width) {
+        if (string.Equals(rarity, "Divine", StringComparison.OrdinalIgnoreCase)) {
+            float w = Math.Max(4f, width);
+            var br = new LinearGradientBrush(new PointF(x - 1f, 0f), new PointF(x + w + 1f, 0f), DivineColors[0], DivineColors[DivineColors.Length - 1]);
+            var cb = new ColorBlend(DivineColors.Length);
+            cb.Colors = DivineColors;
+            cb.Positions = new float[] { 0f, 0.2f, 0.4f, 0.6f, 0.8f, 1f };
+            br.InterpolationColors = cb;
+            return br;
+        }
+        return new SolidBrush(RarityColor(rarity));
+    }
+
+    public static Color RarityColor(string rarity) {
+        if (string.IsNullOrEmpty(rarity)) return Label;
+        switch (rarity.ToLowerInvariant()) {
+            case "divine":    return Color.FromArgb(255, 210, 74);
+            case "secret":    return Color.FromArgb(201, 176, 255);
+            case "limited":   return Color.FromArgb(60, 235, 200);
+            case "mythic":    return Color.FromArgb(255, 70, 110);
+            case "legendary": return Color.FromArgb(255, 196, 46);
+            case "epic":      return Color.FromArgb(196, 96, 255);
+            case "rare":      return Color.FromArgb(74, 160, 255);
+            case "uncommon":  return Color.FromArgb(123, 214, 107);
+            case "common":    return Color.FromArgb(180, 182, 194);
+            default:          return Label;
+        }
+    }
+
+    public static GraphicsPath RoundPath(float x, float y, float w, float h, float r) {
+        var p = new GraphicsPath();
+        float d = Math.Min(r * 2f, Math.Min(w, h));
+        if (d <= 0.1f) { p.AddRectangle(new RectangleF(x, y, w, h)); return p; }
+        p.AddArc(x, y, d, d, 180, 90);
+        p.AddArc(x + w - d, y, d, d, 270, 90);
+        p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        p.AddArc(x, y + h - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}
+
+public class RaidChipButton : Button {
+    public bool IsSelected;
+    bool hover;
+
+    public RaidChipButton() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        Cursor = Cursors.Hand;
+        AutoSize = false;
+        Height = 26;
+        Margin = new Padding(0);
+    }
+
+    public void FitWidth(int padX = 12) {
+        Width = Math.Max(36, Skin.MeasureWidth(Text ?? "", Font) + padX * 2);
+        Invalidate();
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        g.Clear(Parent != null ? Parent.BackColor : RaidPalette.Bg);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Color fill = !Enabled ? RaidPalette.CardBg
+            : IsSelected ? Color.FromArgb(31, 34, 42)
+            : hover ? Color.FromArgb(22, 24, 30)
+            : RaidPalette.CardBg;
+        Color border = !Enabled ? RaidPalette.RowLine
+            : IsSelected ? Color.FromArgb(58, 62, 72)
+            : hover ? Color.FromArgb(43, 46, 54)
+            : RaidPalette.Line;
+        Color fg = !Enabled ? Color.FromArgb(72, 76, 84)
+            : IsSelected ? RaidPalette.Strong
+            : hover ? RaidPalette.Text
+            : RaidPalette.Muted;
+
+        using (var path = RaidPalette.RoundPath(0.5f, 0.5f, Width - 2f, Height - 2f, 6f))
+        using (var br = new SolidBrush(fill))
+        using (var pen = new Pen(border, 1f)) {
+            g.FillPath(br, path);
+            g.DrawPath(pen, path);
+        }
+
+        Skin.DrawText(g, Text ?? "", Font, new Rectangle(0, 0, Width, Height), fg, fill, ContentAlignment.MiddleCenter, false);
+    }
+}
+
+public class RaidHeroStats : Control {
+    public string[] Labels = new string[0];
+    public string[] Values = new string[0];
+    public Font LabelFont;
+    public Font ValueFont;
+    public Font CompactValueFont;
+
+    public RaidHeroStats() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = RaidPalette.Bg;
+        Height = 52;
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Color bg = Parent != null ? Parent.BackColor : RaidPalette.Bg;
+        g.Clear(bg);
+
+        int n = Math.Min(Labels != null ? Labels.Length : 0, Values != null ? Values.Length : 0);
+        if (n <= 0) return;
+
+        Font lf = LabelFont ?? Font;
+        Font vf = ValueFont ?? Font;
+        Font cvf = CompactValueFont ?? vf;
+
+        int[] widths = new int[n];
+        Font useVf = vf;
+        int gap = 38;
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            int sum = 0;
+            for (int i = 0; i < n; i++) {
+                int lw = Skin.MeasureWidth(Labels[i] ?? "", lf) + 2;
+                int vw = Skin.MeasureWidth(Values[i] ?? "", useVf) + 2;
+                widths[i] = Math.Max(lw, vw);
+                sum += widths[i];
+            }
+            int total = sum + gap * (n - 1);
+            if (total <= Width - 2) break;
+            if (attempt == 0) gap = 24;
+            else if (attempt == 1) { useVf = cvf; gap = 22; }
+        }
+
+        int x = 0;
+        for (int i = 0; i < n; i++) {
+            if (x >= Width - 8) break;
+            int room = Math.Max(12, Math.Min(widths[i] + 2, Width - x));
+            Skin.DrawText(g, Labels[i] ?? "", lf, new Rectangle(x, 4, room, 18), RaidPalette.Label, bg, ContentAlignment.MiddleLeft, true);
+            Skin.DrawText(g, Values[i] ?? "", useVf, new Rectangle(x, 22, room, 28), RaidPalette.Strong, bg, ContentAlignment.MiddleLeft, true);
+            x += widths[i] + gap;
+        }
+    }
+}
+
+public class RaidColHeader : Control {
+    public bool SwitchMode;
+    public int ActiveTab;
+    public string LeftTitle = "";
+    public string SecondTitle = "";
+    public string RightText = "";
+    public bool RightClickable;
+    public Font TitleFont;
+    public Font MetaFont;
+    public Action<int> OnPickTab;
+    public Action OnRightClick;
+
+    RectangleF tab0Rect, tab1Rect, rightRect;
+    int hoverZone = -1; // 0=tab0, 1=tab1, 2=right
+
+    public RaidColHeader() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = RaidPalette.Bg;
+        Height = 28;
+    }
+
+    int HitZone(Point p) {
+        if (SwitchMode) {
+            if (!tab0Rect.IsEmpty && tab0Rect.Contains(p)) return 0;
+            if (!tab1Rect.IsEmpty && tab1Rect.Contains(p)) return 1;
+        }
+        if (RightClickable && !rightRect.IsEmpty && rightRect.Contains(p)) return 2;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        int z = HitZone(e.Location);
+        if (z != hoverZone) {
+            hoverZone = z;
+            Cursor = z >= 0 ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e) {
+        if (hoverZone != -1) {
+            hoverZone = -1;
+            Cursor = Cursors.Default;
+            Invalidate();
+        }
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e) {
+        if (e.Button == MouseButtons.Left) {
+            int z = HitZone(e.Location);
+            if ((z == 0 || z == 1) && OnPickTab != null) { OnPickTab(z); return; }
+            if (z == 2 && OnRightClick != null) { OnRightClick(); return; }
+        }
+        base.OnMouseClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Color bg = Parent != null ? Parent.BackColor : RaidPalette.Bg;
+        g.Clear(bg);
+
+        Font tf = TitleFont ?? Font;
+        Font mf = MetaFont ?? Font;
+        tab0Rect = RectangleF.Empty; tab1Rect = RectangleF.Empty; rightRect = RectangleF.Empty;
+
+        int textH = Math.Max(14, Height - 4);
+        string t0 = (LeftTitle ?? "").ToUpperInvariant();
+
+        if (SwitchMode) {
+            Color c0 = ActiveTab == 0 ? RaidPalette.Strong : (hoverZone == 0 ? Color.FromArgb(174, 180, 192) : Color.FromArgb(97, 103, 115));
+            int end0 = Skin.DrawTrackedText(g, t0, tf, 0, 0, textH, c0, bg, 0.5f);
+            tab0Rect = new RectangleF(0f, 0f, Math.Max(20f, end0 + 2f), Height);
+
+            string t1 = (SecondTitle ?? "").ToUpperInvariant();
+            if (!string.IsNullOrEmpty(t1)) {
+                int x1 = end0 + 16;
+                Color c1 = ActiveTab == 1 ? RaidPalette.Strong : (hoverZone == 1 ? Color.FromArgb(174, 180, 192) : Color.FromArgb(97, 103, 115));
+                int end1 = Skin.DrawTrackedText(g, t1, tf, x1, 0, textH, c1, bg, 0.5f);
+                tab1Rect = new RectangleF(x1 - 2f, 0f, Math.Max(20f, end1 - x1 + 4f), Height);
+            }
+        } else {
+            Skin.DrawTrackedText(g, t0, tf, 0, 0, textH, RaidPalette.Label, bg, 0.5f);
+        }
+
+        if (!string.IsNullOrEmpty(RightText)) {
+            int rw = Skin.MeasureWidth(RightText, mf) + 2;
+            int rx = Math.Max(0, Width - rw);
+            Color rCol = RightClickable ? (hoverZone == 2 ? RaidPalette.Strong : RaidPalette.Muted) : RaidPalette.Dim;
+            Skin.DrawText(g, RightText, mf, new Rectangle(rx, 0, rw + 2, textH), rCol, bg, ContentAlignment.MiddleRight, false);
+            rightRect = new RectangleF(rx - 4f, 0f, rw + 8f, Height);
+        }
+
+        using (var pen = new Pen(RaidPalette.Line, 1f))
+            g.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+    }
+}
+
+public class RaidAccountRow : Control {
+    public string AccountName = "";
+    public string SubText = "";
+    public string RightText = "";
+    public bool IsSelected;
+    public bool ShowBottomBorder = true;
+    public Font NameFont;
+    public Font SubFont;
+    public Font RightFont;
+
+    bool hover;
+
+    public RaidAccountRow() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = RaidPalette.Bg;
+        Cursor = Cursors.Hand;
+        Height = 48;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Color bg = IsSelected ? RaidPalette.RowSel : (hover ? RaidPalette.RowHover : RaidPalette.Bg);
+        g.Clear(bg);
+
+        Font nf = NameFont ?? Font;
+        Font subF = SubFont ?? Font;
+        Font rf = RightFont ?? subF;
+
+        int padX = 6;
+        int rightEdge = Width - 6;
+        int rw = 0;
+        if (!string.IsNullOrEmpty(RightText)) {
+            rw = Math.Min(Math.Max(50, (int)(Width * 0.45)), Skin.MeasureWidth(RightText, rf) + 2);
+            Skin.DrawText(g, RightText, rf, new Rectangle(rightEdge - rw, 0, rw, Height - 1), RaidPalette.Muted, bg, ContentAlignment.MiddleRight, true);
+        }
+        int leftRoom = Math.Max(40, rightEdge - padX - (rw > 0 ? rw + 10 : 0));
+        Skin.DrawText(g, AccountName ?? "", nf, new Rectangle(padX, 6, leftRoom, 18), IsSelected ? RaidPalette.Strong : RaidPalette.Text, bg, ContentAlignment.MiddleLeft, true);
+        if (!string.IsNullOrEmpty(SubText)) {
+            Skin.DrawText(g, SubText, subF, new Rectangle(padX, 24, leftRoom, 18), RaidPalette.Dim, bg, ContentAlignment.MiddleLeft, true);
+        }
+
+        if (ShowBottomBorder) {
+            using (var pen = new Pen(RaidPalette.RowLine, 1f))
+                g.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+        }
+    }
+}
+
+public class RaidItemRow : Control {
+    public bool ShowIcon;
+    public int IconSize = 32;
+    public Image IconImage;
+    public string PrimaryText = "";
+    public string Rarity = "";
+    public string SubText = "";
+    public string StatsText = "";
+    public string RightPrimary = "";
+    public string RightSecondary = "";
+    public Color RightPrimaryColor = Color.FromArgb(212, 216, 224);
+    public bool ShowBottomBorder = true;
+    public bool Clickable;
+    public Font PrimaryFont;
+    public Font SubFont;
+    public Font RarityFont;
+    public Font RightFont;
+
+    bool hover;
+
+    public RaidItemRow() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = RaidPalette.Bg;
+        DoubleBuffered = true;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) {
+        hover = true;
+        if (Clickable) Cursor = Cursors.Hand;
+        Invalidate();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e) {
+        hover = false;
+        Cursor = Cursors.Default;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Color bg = hover ? RaidPalette.RowHover : RaidPalette.Bg;
+        g.Clear(bg);
+
+        Font pf = PrimaryFont ?? Font;
+        Font subF = SubFont ?? Font;
+        Font rarF = RarityFont ?? Font;
+        Font rtF = RightFont ?? pf;
+
+        int padX = 8;
+        int rightEdge = Width - 8;
+        int leftX = padX;
+
+        if (!ShowIcon) {
+            int rightW = 0;
+            if (!string.IsNullOrEmpty(RightPrimary)) {
+                rightW = Math.Min(Math.Max(60, (int)(Width * 0.6)), Skin.MeasureWidth(RightPrimary, rtF) + 2);
+                Skin.DrawText(g, RightPrimary, rtF, new Rectangle(rightEdge - rightW, 0, rightW, Height - 1), RightPrimaryColor, bg, ContentAlignment.MiddleRight, true);
+            }
+            int leftRoom = Math.Max(40, rightEdge - leftX - (rightW > 0 ? rightW + 14 : 0));
+            Skin.DrawText(g, PrimaryText ?? "", pf, new Rectangle(leftX, 0, leftRoom, Height - 1), Clickable ? RaidPalette.Strong : RaidPalette.Muted, bg, ContentAlignment.MiddleLeft, true);
+        } else {
+            float boxSize = IconSize;
+            float boxY = string.IsNullOrEmpty(StatsText) ? (Height - boxSize) / 2f : 8f;
+            DrawIconBox(g, leftX, boxY, boxSize, 6f);
+            leftX += IconSize + 12;
+
+            int r1W = 0, r2W = 0;
+            if (!string.IsNullOrEmpty(RightPrimary))
+                r1W = Math.Min(180, Skin.MeasureWidth(RightPrimary, rtF) + 2);
+            if (!string.IsNullOrEmpty(RightSecondary))
+                r2W = Math.Min(220, Skin.MeasureWidth(RightSecondary, subF) + 2);
+
+            if (r1W > 0) {
+                Skin.DrawText(g, RightPrimary, rtF, new Rectangle(rightEdge - r1W, 6, r1W, 18), RightPrimaryColor, bg, ContentAlignment.MiddleRight, true);
+            }
+            if (r2W > 0) {
+                Skin.DrawText(g, RightSecondary, subF, new Rectangle(rightEdge - r2W, 24, r2W, 18), RaidPalette.Label, bg, ContentAlignment.MiddleRight, true);
+            }
+
+            int nameRoom = Math.Max(40, rightEdge - leftX - (r1W > 0 ? r1W + 12 : 0));
+            Skin.DrawText(g, PrimaryText ?? "", pf, new Rectangle(leftX, 6, nameRoom, 18), RaidPalette.Text, bg, ContentAlignment.MiddleLeft, true);
+
+            int metaX = leftX;
+            int metaLimit = rightEdge - (r2W > 0 ? r2W + 12 : 0);
+            if (!string.IsNullOrEmpty(Rarity)) {
+                string rText = Rarity.ToUpperInvariant();
+                if (string.Equals(Rarity, "Divine", StringComparison.OrdinalIgnoreCase)) {
+                    int curX = metaX;
+                    for (int i = 0; i < rText.Length; i++) {
+                        string ch = rText[i].ToString();
+                        int cw = Skin.MeasureWidth(ch, rarF);
+                        if (curX + cw > metaLimit) break;
+                        Skin.DrawText(g, ch, rarF, new Rectangle(curX, 24, cw + 2, 18), RaidPalette.DivineColorAt(i, rText.Length), bg, ContentAlignment.MiddleLeft, false);
+                        curX += cw + 1;
+                    }
+                    metaX = curX;
+                } else {
+                    int endR = Skin.DrawTrackedText(g, rText, rarF, metaX, 24, 18, RaidPalette.RarityColor(Rarity), bg, 0.5f);
+                    metaX = endR;
+                }
+            }
+            if (!string.IsNullOrEmpty(SubText) && metaX < metaLimit - 12) {
+                string sep = string.IsNullOrEmpty(Rarity) ? SubText : "  \u00B7  " + SubText;
+                Skin.DrawText(g, sep, subF, new Rectangle(metaX, 24, Math.Max(10, metaLimit - metaX), 18), RaidPalette.Muted, bg, ContentAlignment.MiddleLeft, true);
+            }
+
+            if (!string.IsNullOrEmpty(StatsText)) {
+                int stRoom = Math.Max(40, rightEdge - leftX);
+                Skin.DrawText(g, StatsText, subF, new Rectangle(leftX, 43, stRoom, 18), RaidPalette.Muted, bg, ContentAlignment.MiddleLeft, true);
+            }
+        }
+
+        if (ShowBottomBorder) {
+            using (var pen = new Pen(RaidPalette.RowLine, 1f))
+                g.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+        }
+    }
+
+    void DrawIconBox(Graphics g, float x, float y, float size, float radius) {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var box = RaidPalette.RoundPath(x + 0.75f, y + 0.75f, size - 1.5f, size - 1.5f, radius))
+        using (var back = new SolidBrush(RaidPalette.IconBg))
+        using (var edge = RaidPalette.RarityBrush(Rarity, x, size))
+        using (var pen = new Pen(edge, 1.5f)) {
+            GraphicsState state = g.Save();
+            try {
+                g.FillPath(back, box);
+                if (IconImage != null) {
+                    g.SetClip(box, CombineMode.Intersect);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(IconImage, x, y, size, size);
+                }
+            } finally {
+                g.Restore(state);
+            }
+            g.DrawPath(pen, box);
+        }
+    }
+}
+
+public class RaidSlimScroll : Control {
+    readonly ScrollableControl target;
+    readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
+    int range, page, pos, grab;
+    bool hover, drag;
+
+    public RaidSlimScroll(ScrollableControl target) {
+        this.target = target;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        BackColor = RaidPalette.Bg;
+        Visible = false;
+        watch.Interval = 40;
+        watch.Tick += delegate { Sync(); };
+        watch.Start();
+    }
+
+    public void Sync() {
+        if (IsDisposed || target == null || target.IsDisposed || !target.IsHandleCreated) return;
+        int r = target.DisplayRectangle.Height;
+        int p = target.ClientSize.Height;
+        int at = -target.AutoScrollPosition.Y;
+        if (r == range && p == page && at == pos) return;
+        range = r; page = p; pos = at;
+        bool show = page > 0 && range > page + 1;
+        if (Visible != show) Visible = show;
+        Invalidate();
+    }
+
+    Rectangle Thumb() {
+        if (range <= page || page <= 0) return Rectangle.Empty;
+        int h = Math.Min(Height, Math.Max(24, (int)((long)Height * page / range)));
+        int maxPos = Math.Max(1, range - page);
+        int clamped = Math.Max(0, Math.Min(maxPos, pos));
+        int y = (int)((long)(Height - h) * clamped / maxPos);
+        return new Rectangle(0, y, Width, h);
+    }
+
+    void ScrollTo(int to) {
+        Sync();
+        int maxPos = Math.Max(0, range - page);
+        int clamped = Math.Max(0, Math.Min(maxPos, to));
+        target.AutoScrollPosition = new Point(0, clamped);
+        Sync();
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        e.Graphics.Clear(BackColor);
+        Rectangle t = Thumb();
+        if (t.IsEmpty) return;
+        int w = (hover || drag) ? 6 : 4;
+        Color color = drag ? Color.FromArgb(189, 189, 189) : hover ? Color.FromArgb(110, 110, 110) : Color.FromArgb(58, 58, 58);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        float x = (Width - w) / 2f, y = t.Y + 1, h = Math.Max(w + 1, t.Height - 2);
+        using (var path = RaidPalette.RoundPath(x, y, w, h, w / 2f))
+        using (var brush = new SolidBrush(color)) {
+            e.Graphics.FillPath(brush, path);
+        }
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) {
+        if (e.Button != MouseButtons.Left) return;
+        Rectangle t = Thumb();
+        if (e.Y >= t.Top && e.Y < t.Bottom) { drag = true; grab = e.Y - t.Top; Invalidate(); }
+        else ScrollTo(pos + (e.Y < t.Top ? -page : page));
+    }
+    protected override void OnMouseMove(MouseEventArgs e) {
+        if (!drag) return;
+        int free = Height - Thumb().Height;
+        if (free > 0) ScrollTo((int)Math.Round((double)(e.Y - grab) * Math.Max(1, range - page) / free));
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { drag = false; Invalidate(); }
+    protected override void Dispose(bool disposing) { if (disposing) watch.Dispose(); base.Dispose(disposing); }
+}
+
+public class RaidScrollHost : Panel {
+    public readonly ScrollableControl Target;
+    public readonly RaidSlimScroll Bar;
+
+    public RaidScrollHost(ScrollableControl target) {
+        Target = target;
+        Dock = DockStyle.Fill;
+        BackColor = RaidPalette.Bg;
+        Bar = new RaidSlimScroll(target);
+        target.Dock = DockStyle.None;
+        Controls.Add(Bar);
+        Controls.Add(target);
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent) {
+        base.OnLayout(levent);
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+        if (w < 40) return;
+        if (Target != null && !Target.IsDisposed) {
+            int tw = w + SystemInformation.VerticalScrollBarWidth;
+            if (Target.Left != 0 || Target.Top != 0 || Target.Width != tw || Target.Height != h)
+                Target.SetBounds(0, 0, tw, h);
+        }
+        int bx = w - 10;
+        if (Bar.Left != bx || Bar.Top != 0 || Bar.Width != 10 || Bar.Height != h)
+            Bar.SetBounds(bx, 0, 10, Math.Max(0, h - 2));
+        Bar.BringToFront();
+        Bar.Sync();
+    }
+}
 '@
 }
 if ($script:HasBundledInter) { [Skin]::RegisterFontDir($script:FontDir) }
@@ -5881,7 +6467,7 @@ function Update-RaidBotUi {
     if ($show) {
         $b.DotMode = if ($running) { 1 } else { 0 }
         $b.Text = ''
-        $tip = if ($running) { 'Raid bot is running — click to close' } else { 'Click to open Raid bot' }
+        $tip = if ($running) { 'Stop Raid bot' } else { 'Start Raid bot' }
         $b.AccessibleName = $tip
         $b.FitWidth(); $b.Invalidate()
         $script:Tips.SetToolTip($b, $tip)
@@ -6778,7 +7364,7 @@ function Build-Form {
         @($script:chkTray, 'Minimize to the tray'), @($script:chkWin, 'Start with Windows'), @($script:chkBoss, 'Auto Boss Rush every hour'),
         @($script:chkFood, 'Auto Feed: keep each account on its own food. Turning it on checks everyone now'),
         @($script:chkPixelmas, 'Pixelmas event: solo the Krampus raid on Blizzard. Turning it on checks everyone now'),
-        @($script:chkRaidWatch, 'Watch open Roblox windows for raid rewards (never clicks or moves the mouse). Pauses automatically while Raid Bot is running'))
+        @($script:chkRaidWatch, 'Track raid rewards from open games'))
     foreach ($h in $hints) { $script:Tips.SetToolTip($h[0], $h[1]) }
 
     # ---- actions
