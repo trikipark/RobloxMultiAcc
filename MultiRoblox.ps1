@@ -11,7 +11,8 @@
 param([string]$Snapshot,    # dev/test only: saves a screenshot of the window to this path and exits
       [string]$SnapshotDir, # dev/test only: saves screenshots of all views to this directory and exits
       [switch]$Minimized,   # used by "Start with Windows"
-      [switch]$TileOnly)
+      [switch]$TileOnly,
+      [switch]$Preview)     # dev/test only: opens alongside another running manager without saving config, locking, rejoining, or running macros
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, PresentationCore, PresentationFramework, WindowsBase
@@ -34,7 +35,7 @@ if (Test-Path -LiteralPath $cfgLink) {
 $script:Accounts   = New-Object System.Collections.ArrayList   # hashtables: Name, Browser, Profile, Url, Rejoin
 $script:Cfg        = @{ LowPriority = $true; Rejoin = $true; DelaySec = 15; MaxTries = 5; LowRamGb = 3; MinTray = $false; AutoLaunch = $false
                        RefreshSec = 12; RefreshTries = 2; CloseBrowser = $true   # no client after RefreshSec s -> press F5 in the browser window (up to RefreshTries times; 0 = off)
-                       BossRush = $false; AutoFeed = $false; Pixelmas = $false; ActiveMacro = 'apl'; MacrosPaused = $false }
+                       BossRush = $false; AutoFeed = $false; Pixelmas = $false; RaidWatch = $false; RaidAlerts = 'best'; ActiveMacro = 'apl'; MacrosPaused = $false }
 $script:ActivePage       = 'accounts'
 $script:AplSubTab        = 'bossrush'
 $script:SidebarCollapsed = $false
@@ -56,6 +57,7 @@ $script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; La
 . (Join-Path $PSScriptRoot 'FpsCap.ps1')
 . (Join-Path $PSScriptRoot 'Mute.ps1')
 . (Join-Path $PSScriptRoot 'Frozen.ps1')
+. (Join-Path $PSScriptRoot 'RaidView.ps1')
 $script:InTick     = $false
 $script:Logs      = @{}   # client pid -> @{ Path; Pos; Reason; At; Tries; Killed }  (Roblox log watching = disconnect detection)
 $script:Mutex      = $null
@@ -145,6 +147,7 @@ $script:Font     = $script:F.Reg12
 $script:FontBold = $script:F.Semi12
 $script:FontMono = $script:F.Reg12
 $script:IsSnapshot = [bool]($Snapshot -or $SnapshotDir)
+$script:IsPreview  = [bool]$Preview
 
 # ---------------------------------------------------------------- window tiling (Win32)
 # Monitor work areas are read in physical pixels (per-monitor DPI aware for the duration of the call), then windows are moved there.
@@ -351,9 +354,12 @@ function Import-Config {
     try {
         $j = Get-Content -LiteralPath $script:ConfigPath -Raw | ConvertFrom-Json
         if ($null -eq $j) { throw 'config.json is empty' }
-        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'AutoFeed', 'Pixelmas', 'MacrosPaused') {
+        foreach ($k in 'LowPriority', 'Rejoin', 'DelaySec', 'MaxTries', 'LowRamGb', 'MinTray', 'AutoLaunch', 'RefreshSec', 'RefreshTries', 'CloseBrowser', 'BossRush', 'AutoFeed', 'Pixelmas', 'RaidWatch', 'MacrosPaused') {
             if ($null -eq $j.$k -or ($script:Cfg[$k] -isnot [bool] -and $null -eq ($j.$k -as [double]))) { continue }   # a number that isn't one keeps its default
             $script:Cfg[$k] = $j.$k
+        }
+        if ($null -ne $j.PSObject.Properties['RaidAlerts'] -and "$($j.RaidAlerts)" -in 'best', 'mythic', 'off') {
+            $script:Cfg.RaidAlerts = "$($j.RaidAlerts)"
         }
         if ($null -ne $j.PSObject.Properties['ActiveMacro'] -and $null -ne $j.ActiveMacro) {
             $am = [string]$j.ActiveMacro
@@ -392,11 +398,11 @@ function Import-Config {
 
 # Written to a second file and swapped in, so a crash or power cut never leaves half a config.json.
 function Save-Config {
-    if ($Snapshot -or $SnapshotDir) { return }
+    if ($Snapshot -or $SnapshotDir -or $script:IsPreview) { return }
     $o = @{ LowPriority = [bool]$script:chkPrio.Checked; Rejoin = [bool]$script:chkRejoin.Checked
             DelaySec = [int]$script:numDelay.Value; MaxTries = [int]$script:numMax.Value
             LowRamGb = $script:Cfg.LowRamGb; RefreshSec = $script:Cfg.RefreshSec; RefreshTries = $script:Cfg.RefreshTries; CloseBrowser = [bool]$script:chkClose.Checked; MinTray = [bool]$script:chkTray.Checked; AutoLaunch = [bool]$script:chkAuto.Checked
-            BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; Pixelmas = [bool]$script:chkPixelmas.Checked; ActiveMacro = [string]$script:Cfg.ActiveMacro; MacrosPaused = [bool]$script:Cfg.MacrosPaused; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
+            BossRush = [bool]$script:chkBoss.Checked; AutoFeed = [bool]$script:chkFood.Checked; Pixelmas = [bool]$script:chkPixelmas.Checked; RaidWatch = [bool]$script:chkRaidWatch.Checked; RaidAlerts = [string]$script:Cfg.RaidAlerts; ActiveMacro = [string]$script:Cfg.ActiveMacro; MacrosPaused = [bool]$script:Cfg.MacrosPaused; BossNext = $script:BossNext; BossSteps = @($script:BossSteps)
             FpsOriginal = $script:FpsOriginal; VolumeOriginal = $script:VolumeOriginal; ClientLinks = (Get-ClientLinks)
             Accounts = @($script:Accounts) }
     $tmp = "$($script:ConfigPath).tmp"
@@ -792,6 +798,7 @@ function Update-LockUi {
 }
 
 function Toggle-Lock {
+    if ($script:IsPreview) { Write-Log 'Preview mode: multi-instance lock is managed by the main instance.'; return }
     if ($script:Mutex) { Disable-Lock; Write-Log 'Multi-instance lock released.' }
     else {
         if (-not (Enable-Lock)) {
@@ -2804,7 +2811,7 @@ public class GhostActionButton : Button {
     }
     void Kick() { if (IsHandleCreated) UiAnimator.Add(step); else Invalidate(); }
     public void FitWidth() {
-        if (string.IsNullOrEmpty(Text) && !string.IsNullOrEmpty(IconData) && DotMode == 0) {
+        if (string.IsNullOrEmpty(Text) && !string.IsNullOrEmpty(IconData)) {
             Width = 26; return;
         }
         int pad = IsPrimary ? 24 : 20;
@@ -2860,8 +2867,13 @@ public class GhostActionButton : Button {
             else if (DotMode == 2) fg = Lerp(Color.FromArgb(143, 149, 160), Color.FromArgb(200, 204, 212), hoverT);
             else fg = Lerp(Color.FromArgb(143, 149, 160), Color.FromArgb(200, 204, 212), hoverT);
         }
-        if (string.IsNullOrEmpty(Text) && !string.IsNullOrEmpty(IconData) && DotMode == 0) {
+        if (string.IsNullOrEmpty(Text) && !string.IsNullOrEmpty(IconData)) {
             Skin.Icon(g, IconData, IconFilled, fg, (Width - IconSize) / 2f, (Height - IconSize) / 2f, IconSize, IconStroke);
+            if (DotMode == 1) {
+                float ds = 5.5f, dx = Width - 8f, dy = Height - 8f;
+                using (SolidBrush ring = new SolidBrush(btnBg)) g.FillEllipse(ring, dx - 1.5f, dy - 1.5f, ds + 3f, ds + 3f);
+                using (SolidBrush db = new SolidBrush(Color.FromArgb(16, 185, 129))) g.FillEllipse(db, dx, dy, ds, ds);
+            }
             return;
         }
         int cx = IsPrimary ? 12 : 10;
@@ -3939,17 +3951,60 @@ public class DarkDropdownPopup : Form {
         base.Dispose(disposing);
     }
 
+    public static Rectangle GetHostBounds(Control anchor, Rectangle fallbackRect) {
+        Rectangle wa = anchor != null ? Screen.FromControl(anchor).WorkingArea : Screen.FromRectangle(fallbackRect).WorkingArea;
+        Form root = anchor != null ? anchor.FindForm() : null;
+        while (root != null && root.Owner != null) root = root.Owner;
+        if (root != null && root.IsHandleCreated && root.Visible) {
+            Rectangle hostRect = root.RectangleToScreen(root.ClientRectangle);
+            Rectangle clip = Rectangle.Intersect(wa, hostRect);
+            if (clip.Width >= 160 && clip.Height >= 100) wa = clip;
+        }
+        return wa;
+    }
+
+    public static Rectangle ComputePlacement(Rectangle anchorRect, Size popupSize, Rectangle bounds, int margin, bool preferRightAlign, int minHeight, out bool flipped) {
+        int maxW = Math.Max(100, bounds.Width - margin * 2);
+        int w = Math.Min(popupSize.Width, maxW);
+        int h = popupSize.Height;
+
+        int x = preferRightAlign ? (anchorRect.Right - w) : anchorRect.Left;
+        if (!preferRightAlign && x + w > bounds.Right - margin) x = anchorRect.Right - w;
+        else if (preferRightAlign && x < bounds.Left + margin) x = anchorRect.Left;
+        x = Math.Max(bounds.Left + margin, Math.Min(x, bounds.Right - w - margin));
+
+        int belowY = anchorRect.Bottom + 4;
+        int spaceBelow = (bounds.Bottom - margin) - belowY;
+        int spaceAbove = (anchorRect.Top - 4) - (bounds.Top + margin);
+        int y = belowY;
+        flipped = false;
+        if (h > spaceBelow) {
+            if (spaceAbove >= h || spaceAbove > spaceBelow) {
+                flipped = true;
+                if (h > spaceAbove) h = Math.Max(minHeight, Math.Min(spaceAbove, bounds.Height - margin * 2));
+                y = anchorRect.Top - h - 4;
+            } else if (h > spaceBelow) {
+                h = Math.Max(minHeight, Math.Min(spaceBelow, bounds.Height - margin * 2));
+            }
+        }
+        y = Math.Max(bounds.Top + margin, Math.Min(y, bounds.Bottom - h - margin));
+        return new Rectangle(x, y, w, h);
+    }
+
     public static void ShowFor(Control anchor, string[] items, int selected, int width, Font reg, Font bold, Action<int> onPick, Action onClose) {
         var pop = new DarkDropdownPopup(items, selected, width, reg, bold, onPick, onClose);
-        Point screenPt = anchor.PointToScreen(new Point(0, anchor.Height + 4));
-        Rectangle wa = Screen.FromControl(anchor).WorkingArea;
-        int x = Math.Max(wa.Left + 4, Math.Min(screenPt.X, wa.Right - pop.Width - 4));
-        int y = screenPt.Y;
-        bool flipped = false;
-        if (y + pop.Height > wa.Bottom - 4) { y = anchor.PointToScreen(new Point(0, 0)).Y - pop.Height - 4; flipped = true; }
-        pop.targetY = Math.Max(wa.Top + 4, y);
+        Rectangle anchorRect = new Rectangle(anchor.PointToScreen(new Point(0, 0)), anchor.Size);
+        Rectangle bounds = GetHostBounds(anchor, anchorRect);
+        bool flipped;
+        Rectangle placed = ComputePlacement(anchorRect, pop.ClientSize, bounds, 12, false, pop.pad * 2 + pop.rowH, out flipped);
+        if (placed.Width != pop.ClientSize.Width || placed.Height != pop.ClientSize.Height) {
+            pop.ClientSize = new Size(placed.Width, placed.Height);
+            pop.EnsureVisible(selected);
+            pop.scrollY = pop.targetScrollY;
+        }
+        pop.targetY = placed.Y;
         pop.startY = pop.targetY + (flipped ? 5 : -5);
-        pop.Location = new Point(x, pop.startY);
+        pop.Location = new Point(placed.X, pop.startY);
         pop.Show(anchor.FindForm());
         pop.Activate();
         pop.Kick();
@@ -4126,18 +4181,603 @@ public class DarkActionMenuPopup : Form {
     protected override void Dispose(bool disposing) { if (disposing) anim.Dispose(); base.Dispose(disposing); }
 
     public static void ShowAt(Control owner, Rectangle anchorScreenRect, string[] labels, string[] icons, bool[] danger, int width, Font bold, Action<int> onPick) {
-        var pop = new DarkActionMenuPopup(labels, icons, danger, width, bold, onPick);
-        Rectangle wa = Screen.FromRectangle(anchorScreenRect).WorkingArea;
-        int x = Math.Max(wa.Left + 4, Math.Min(anchorScreenRect.Right - width, wa.Right - width - 4));
-        int y = anchorScreenRect.Bottom + 4;
-        bool flipped = false;
-        if (y + pop.Height > wa.Bottom - 4) { y = anchorScreenRect.Top - pop.Height - 4; flipped = true; }
-        pop.targetY = Math.Max(wa.Top + 4, y);
+        Rectangle bounds = DarkDropdownPopup.GetHostBounds(owner, anchorScreenRect);
+        int clampedW = Math.Min(width, Math.Max(100, bounds.Width - 24));
+        var pop = new DarkActionMenuPopup(labels, icons, danger, clampedW, bold, onPick);
+        bool flipped;
+        Rectangle placed = DarkDropdownPopup.ComputePlacement(anchorScreenRect, pop.ClientSize, bounds, 12, true, pop.Height, out flipped);
+        pop.targetY = placed.Y;
         pop.startY = pop.targetY + (flipped ? 5 : -5);
-        pop.Location = new Point(x, pop.startY);
-        pop.Show(owner.FindForm());
+        pop.Location = new Point(placed.X, pop.startY);
+        pop.Show(owner != null ? owner.FindForm() : null);
         pop.Activate();
         pop.anim.Start();
+    }
+}
+
+public static class RaidPalette {
+    public static readonly Color Bg       = Color.FromArgb(0, 0, 0);
+    public static readonly Color CardBg   = Color.FromArgb(12, 12, 12);
+    public static readonly Color RowHover = Color.FromArgb(16, 17, 20);
+    public static readonly Color RowSel   = Color.FromArgb(24, 26, 32);
+    public static readonly Color Line     = Color.FromArgb(29, 31, 36);
+    public static readonly Color RowLine  = Color.FromArgb(24, 26, 30);
+    public static readonly Color Strong   = Color.FromArgb(212, 216, 224);
+    public static readonly Color Text     = Color.FromArgb(200, 204, 212);
+    public static readonly Color Muted    = Color.FromArgb(143, 149, 160);
+    public static readonly Color Label    = Color.FromArgb(132, 138, 148);
+    public static readonly Color Dim      = Color.FromArgb(115, 120, 130);
+    public static readonly Color IconBg   = Color.FromArgb(25, 18, 48);
+
+    static readonly Color[] DivineColors = new Color[] {
+        Color.FromArgb(255, 90, 110),
+        Color.FromArgb(255, 210, 74),
+        Color.FromArgb(95, 240, 138),
+        Color.FromArgb(79, 214, 255),
+        Color.FromArgb(183, 123, 255),
+        Color.FromArgb(255, 150, 220)
+    };
+
+    public static Color DivineColorAt(int index, int count) {
+        if (count <= 1) return DivineColors[0];
+        float t = Math.Max(0f, Math.Min(1f, (float)index / (count - 1)));
+        float pos = t * (DivineColors.Length - 1);
+        int i0 = Math.Min(DivineColors.Length - 2, (int)pos);
+        float f = pos - i0;
+        Color a = DivineColors[i0];
+        Color b = DivineColors[i0 + 1];
+        return Color.FromArgb(
+            (int)Math.Round(a.R + (b.R - a.R) * f),
+            (int)Math.Round(a.G + (b.G - a.G) * f),
+            (int)Math.Round(a.B + (b.B - a.B) * f));
+    }
+
+    public static Brush RarityBrush(string rarity, float x, float width) {
+        if (string.Equals(rarity, "Divine", StringComparison.OrdinalIgnoreCase)) {
+            float w = Math.Max(4f, width);
+            var br = new LinearGradientBrush(new PointF(x - 1f, 0f), new PointF(x + w + 1f, 0f), DivineColors[0], DivineColors[DivineColors.Length - 1]);
+            var cb = new ColorBlend(DivineColors.Length);
+            cb.Colors = DivineColors;
+            cb.Positions = new float[] { 0f, 0.2f, 0.4f, 0.6f, 0.8f, 1f };
+            br.InterpolationColors = cb;
+            return br;
+        }
+        return new SolidBrush(RarityColor(rarity));
+    }
+
+    public static Color RarityColor(string rarity) {
+        if (string.IsNullOrEmpty(rarity)) return Label;
+        switch (rarity.ToLowerInvariant()) {
+            case "divine":    return Color.FromArgb(255, 210, 74);
+            case "secret":    return Color.FromArgb(201, 176, 255);
+            case "limited":   return Color.FromArgb(60, 235, 200);
+            case "mythic":    return Color.FromArgb(255, 70, 110);
+            case "legendary": return Color.FromArgb(255, 196, 46);
+            case "epic":      return Color.FromArgb(196, 96, 255);
+            case "rare":      return Color.FromArgb(74, 160, 255);
+            case "uncommon":  return Color.FromArgb(123, 214, 107);
+            case "common":    return Color.FromArgb(180, 182, 194);
+            default:          return Label;
+        }
+    }
+
+    public static GraphicsPath RoundPath(float x, float y, float w, float h, float r) {
+        var p = new GraphicsPath();
+        float d = Math.Min(r * 2f, Math.Min(w, h));
+        if (d <= 0.1f) { p.AddRectangle(new RectangleF(x, y, w, h)); return p; }
+        p.AddArc(x, y, d, d, 180, 90);
+        p.AddArc(x + w - d, y, d, d, 270, 90);
+        p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        p.AddArc(x, y + h - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}
+
+public class RaidChipButton : Button {
+    public bool IsSelected;
+    bool hover;
+
+    public RaidChipButton() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        Cursor = Cursors.Hand;
+        AutoSize = false;
+        Height = 26;
+        Margin = new Padding(0);
+    }
+
+    public void FitWidth(int padX = 12) {
+        Width = Math.Max(36, Skin.MeasureWidth(Text ?? "", Font) + padX * 2);
+        Invalidate();
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        g.Clear(Parent != null ? Parent.BackColor : RaidPalette.Bg);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        Color fill = !Enabled ? RaidPalette.CardBg
+            : IsSelected ? Color.FromArgb(31, 34, 42)
+            : hover ? Color.FromArgb(22, 24, 30)
+            : RaidPalette.CardBg;
+        Color border = !Enabled ? RaidPalette.RowLine
+            : IsSelected ? Color.FromArgb(58, 62, 72)
+            : hover ? Color.FromArgb(43, 46, 54)
+            : RaidPalette.Line;
+        Color fg = !Enabled ? Color.FromArgb(72, 76, 84)
+            : IsSelected ? RaidPalette.Strong
+            : hover ? RaidPalette.Text
+            : RaidPalette.Muted;
+
+        using (var path = RaidPalette.RoundPath(0.5f, 0.5f, Width - 2f, Height - 2f, 6f))
+        using (var br = new SolidBrush(fill))
+        using (var pen = new Pen(border, 1f)) {
+            g.FillPath(br, path);
+            g.DrawPath(pen, path);
+        }
+
+        Skin.DrawText(g, Text ?? "", Font, new Rectangle(0, 0, Width, Height), fg, fill, ContentAlignment.MiddleCenter, false);
+    }
+}
+
+public class RaidHeroStats : Control {
+    public string[] Labels = new string[0];
+    public string[] Values = new string[0];
+    public Font LabelFont;
+    public Font ValueFont;
+    public Font CompactValueFont;
+
+    public RaidHeroStats() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = RaidPalette.Bg;
+        Height = 52;
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Color bg = Parent != null ? Parent.BackColor : RaidPalette.Bg;
+        g.Clear(bg);
+
+        int n = Math.Min(Labels != null ? Labels.Length : 0, Values != null ? Values.Length : 0);
+        if (n <= 0) return;
+
+        Font lf = LabelFont ?? Font;
+        Font vf = ValueFont ?? Font;
+        Font cvf = CompactValueFont ?? vf;
+
+        int[] widths = new int[n];
+        Font useVf = vf;
+        int gap = 38;
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            int sum = 0;
+            for (int i = 0; i < n; i++) {
+                int lw = Skin.MeasureWidth(Labels[i] ?? "", lf) + 2;
+                int vw = Skin.MeasureWidth(Values[i] ?? "", useVf) + 2;
+                widths[i] = Math.Max(lw, vw);
+                sum += widths[i];
+            }
+            int total = sum + gap * (n - 1);
+            if (total <= Width - 2) break;
+            if (attempt == 0) gap = 24;
+            else if (attempt == 1) { useVf = cvf; gap = 22; }
+        }
+
+        int x = 0;
+        for (int i = 0; i < n; i++) {
+            if (x >= Width - 8) break;
+            int room = Math.Max(12, Math.Min(widths[i] + 2, Width - x));
+            Skin.DrawText(g, Labels[i] ?? "", lf, new Rectangle(x, 4, room, 18), RaidPalette.Label, bg, ContentAlignment.MiddleLeft, true);
+            Skin.DrawText(g, Values[i] ?? "", useVf, new Rectangle(x, 22, room, 28), RaidPalette.Strong, bg, ContentAlignment.MiddleLeft, true);
+            x += widths[i] + gap;
+        }
+    }
+}
+
+public class RaidColHeader : Control {
+    public bool SwitchMode;
+    public int ActiveTab;
+    public string LeftTitle = "";
+    public string SecondTitle = "";
+    public string RightText = "";
+    public bool RightClickable;
+    public Font TitleFont;
+    public Font MetaFont;
+    public Action<int> OnPickTab;
+    public Action OnRightClick;
+
+    RectangleF tab0Rect, tab1Rect, rightRect;
+    int hoverZone = -1; // 0=tab0, 1=tab1, 2=right
+
+    public RaidColHeader() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = RaidPalette.Bg;
+        Height = 28;
+    }
+
+    int HitZone(Point p) {
+        if (SwitchMode) {
+            if (!tab0Rect.IsEmpty && tab0Rect.Contains(p)) return 0;
+            if (!tab1Rect.IsEmpty && tab1Rect.Contains(p)) return 1;
+        }
+        if (RightClickable && !rightRect.IsEmpty && rightRect.Contains(p)) return 2;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        int z = HitZone(e.Location);
+        if (z != hoverZone) {
+            hoverZone = z;
+            Cursor = z >= 0 ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e) {
+        if (hoverZone != -1) {
+            hoverZone = -1;
+            Cursor = Cursors.Default;
+            Invalidate();
+        }
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e) {
+        if (e.Button == MouseButtons.Left) {
+            int z = HitZone(e.Location);
+            if ((z == 0 || z == 1) && OnPickTab != null) { OnPickTab(z); return; }
+            if (z == 2 && OnRightClick != null) { OnRightClick(); return; }
+        }
+        base.OnMouseClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Color bg = Parent != null ? Parent.BackColor : RaidPalette.Bg;
+        g.Clear(bg);
+
+        Font tf = TitleFont ?? Font;
+        Font mf = MetaFont ?? Font;
+        tab0Rect = RectangleF.Empty; tab1Rect = RectangleF.Empty; rightRect = RectangleF.Empty;
+
+        int textH = Math.Max(14, Height - 4);
+        string t0 = (LeftTitle ?? "").ToUpperInvariant();
+
+        if (SwitchMode) {
+            Color c0 = ActiveTab == 0 ? RaidPalette.Strong : (hoverZone == 0 ? Color.FromArgb(174, 180, 192) : Color.FromArgb(97, 103, 115));
+            int end0 = Skin.DrawTrackedText(g, t0, tf, 0, 0, textH, c0, bg, 0.5f);
+            tab0Rect = new RectangleF(0f, 0f, Math.Max(20f, end0 + 2f), Height);
+
+            string t1 = (SecondTitle ?? "").ToUpperInvariant();
+            if (!string.IsNullOrEmpty(t1)) {
+                int x1 = end0 + 16;
+                Color c1 = ActiveTab == 1 ? RaidPalette.Strong : (hoverZone == 1 ? Color.FromArgb(174, 180, 192) : Color.FromArgb(97, 103, 115));
+                int end1 = Skin.DrawTrackedText(g, t1, tf, x1, 0, textH, c1, bg, 0.5f);
+                tab1Rect = new RectangleF(x1 - 2f, 0f, Math.Max(20f, end1 - x1 + 4f), Height);
+            }
+        } else {
+            Skin.DrawTrackedText(g, t0, tf, 0, 0, textH, RaidPalette.Label, bg, 0.5f);
+        }
+
+        if (!string.IsNullOrEmpty(RightText)) {
+            int rw = Skin.MeasureWidth(RightText, mf) + 2;
+            int rx = Math.Max(0, Width - rw);
+            Color rCol = RightClickable ? (hoverZone == 2 ? RaidPalette.Strong : RaidPalette.Muted) : RaidPalette.Dim;
+            Skin.DrawText(g, RightText, mf, new Rectangle(rx, 0, rw + 2, textH), rCol, bg, ContentAlignment.MiddleRight, false);
+            rightRect = new RectangleF(rx - 4f, 0f, rw + 8f, Height);
+        }
+
+        using (var pen = new Pen(RaidPalette.Line, 1f))
+            g.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+    }
+}
+
+public class RaidAccountRow : Control {
+    public string AccountName = "";
+    public string SubText = "";
+    public string RightText = "";
+    public bool IsSelected;
+    public bool ShowBottomBorder = true;
+    public Font NameFont;
+    public Font SubFont;
+    public Font RightFont;
+
+    bool hover;
+
+    public RaidAccountRow() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = RaidPalette.Bg;
+        Cursor = Cursors.Hand;
+        Height = 48;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Color bg = IsSelected ? RaidPalette.RowSel : (hover ? RaidPalette.RowHover : RaidPalette.Bg);
+        g.Clear(bg);
+
+        Font nf = NameFont ?? Font;
+        Font subF = SubFont ?? Font;
+        Font rf = RightFont ?? subF;
+
+        int padX = 6;
+        int rightEdge = Width - 6;
+        int rw = 0;
+        if (!string.IsNullOrEmpty(RightText)) {
+            rw = Math.Min(Math.Max(50, (int)(Width * 0.45)), Skin.MeasureWidth(RightText, rf) + 2);
+            Skin.DrawText(g, RightText, rf, new Rectangle(rightEdge - rw, 0, rw, Height - 1), RaidPalette.Muted, bg, ContentAlignment.MiddleRight, true);
+        }
+        int leftRoom = Math.Max(40, rightEdge - padX - (rw > 0 ? rw + 10 : 0));
+        Skin.DrawText(g, AccountName ?? "", nf, new Rectangle(padX, 6, leftRoom, 18), IsSelected ? RaidPalette.Strong : RaidPalette.Text, bg, ContentAlignment.MiddleLeft, true);
+        if (!string.IsNullOrEmpty(SubText)) {
+            Skin.DrawText(g, SubText, subF, new Rectangle(padX, 24, leftRoom, 18), RaidPalette.Dim, bg, ContentAlignment.MiddleLeft, true);
+        }
+
+        if (ShowBottomBorder) {
+            using (var pen = new Pen(RaidPalette.RowLine, 1f))
+                g.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+        }
+    }
+}
+
+public class RaidItemRow : Control {
+    public bool ShowIcon;
+    public int IconSize = 32;
+    public Image IconImage;
+    public string PrimaryText = "";
+    public string Rarity = "";
+    public string SubText = "";
+    public string StatsText = "";
+    public string RightPrimary = "";
+    public string RightSecondary = "";
+    public Color RightPrimaryColor = Color.FromArgb(212, 216, 224);
+    public bool ShowBottomBorder = true;
+    public bool Clickable;
+    public Font PrimaryFont;
+    public Font SubFont;
+    public Font RarityFont;
+    public Font RightFont;
+
+    bool hover;
+
+    public RaidItemRow() {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = RaidPalette.Bg;
+        DoubleBuffered = true;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) {
+        hover = true;
+        if (Clickable) Cursor = Cursors.Hand;
+        Invalidate();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e) {
+        hover = false;
+        Cursor = Cursors.Default;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        Graphics g = e.Graphics;
+        Color bg = hover ? RaidPalette.RowHover : RaidPalette.Bg;
+        g.Clear(bg);
+
+        Font pf = PrimaryFont ?? Font;
+        Font subF = SubFont ?? Font;
+        Font rarF = RarityFont ?? Font;
+        Font rtF = RightFont ?? pf;
+
+        int padX = 8;
+        int rightEdge = Width - 8;
+        int leftX = padX;
+
+        if (!ShowIcon) {
+            int rightW = 0;
+            if (!string.IsNullOrEmpty(RightPrimary)) {
+                rightW = Math.Min(Math.Max(60, (int)(Width * 0.6)), Skin.MeasureWidth(RightPrimary, rtF) + 2);
+                Skin.DrawText(g, RightPrimary, rtF, new Rectangle(rightEdge - rightW, 0, rightW, Height - 1), RightPrimaryColor, bg, ContentAlignment.MiddleRight, true);
+            }
+            int leftRoom = Math.Max(40, rightEdge - leftX - (rightW > 0 ? rightW + 14 : 0));
+            Skin.DrawText(g, PrimaryText ?? "", pf, new Rectangle(leftX, 0, leftRoom, Height - 1), Clickable ? RaidPalette.Strong : RaidPalette.Muted, bg, ContentAlignment.MiddleLeft, true);
+        } else {
+            float boxSize = IconSize;
+            float boxY = string.IsNullOrEmpty(StatsText) ? (Height - boxSize) / 2f : 8f;
+            DrawIconBox(g, leftX, boxY, boxSize, 6f);
+            leftX += IconSize + 12;
+
+            int r1W = 0, r2W = 0;
+            if (!string.IsNullOrEmpty(RightPrimary))
+                r1W = Math.Min(180, Skin.MeasureWidth(RightPrimary, rtF) + 2);
+            if (!string.IsNullOrEmpty(RightSecondary))
+                r2W = Math.Min(220, Skin.MeasureWidth(RightSecondary, subF) + 2);
+
+            if (r1W > 0) {
+                Skin.DrawText(g, RightPrimary, rtF, new Rectangle(rightEdge - r1W, 6, r1W, 18), RightPrimaryColor, bg, ContentAlignment.MiddleRight, true);
+            }
+            if (r2W > 0) {
+                Skin.DrawText(g, RightSecondary, subF, new Rectangle(rightEdge - r2W, 24, r2W, 18), RaidPalette.Label, bg, ContentAlignment.MiddleRight, true);
+            }
+
+            int nameRoom = Math.Max(40, rightEdge - leftX - (r1W > 0 ? r1W + 12 : 0));
+            Skin.DrawText(g, PrimaryText ?? "", pf, new Rectangle(leftX, 6, nameRoom, 18), RaidPalette.Text, bg, ContentAlignment.MiddleLeft, true);
+
+            int metaX = leftX;
+            int metaLimit = rightEdge - (r2W > 0 ? r2W + 12 : 0);
+            if (!string.IsNullOrEmpty(Rarity)) {
+                string rText = Rarity.ToUpperInvariant();
+                if (string.Equals(Rarity, "Divine", StringComparison.OrdinalIgnoreCase)) {
+                    int curX = metaX;
+                    for (int i = 0; i < rText.Length; i++) {
+                        string ch = rText[i].ToString();
+                        int cw = Skin.MeasureWidth(ch, rarF);
+                        if (curX + cw > metaLimit) break;
+                        Skin.DrawText(g, ch, rarF, new Rectangle(curX, 24, cw + 2, 18), RaidPalette.DivineColorAt(i, rText.Length), bg, ContentAlignment.MiddleLeft, false);
+                        curX += cw + 1;
+                    }
+                    metaX = curX;
+                } else {
+                    int endR = Skin.DrawTrackedText(g, rText, rarF, metaX, 24, 18, RaidPalette.RarityColor(Rarity), bg, 0.5f);
+                    metaX = endR;
+                }
+            }
+            if (!string.IsNullOrEmpty(SubText) && metaX < metaLimit - 12) {
+                string sep = string.IsNullOrEmpty(Rarity) ? SubText : "  \u00B7  " + SubText;
+                Skin.DrawText(g, sep, subF, new Rectangle(metaX, 24, Math.Max(10, metaLimit - metaX), 18), RaidPalette.Muted, bg, ContentAlignment.MiddleLeft, true);
+            }
+
+            if (!string.IsNullOrEmpty(StatsText)) {
+                int stRoom = Math.Max(40, rightEdge - leftX);
+                Skin.DrawText(g, StatsText, subF, new Rectangle(leftX, 43, stRoom, 18), RaidPalette.Muted, bg, ContentAlignment.MiddleLeft, true);
+            }
+        }
+
+        if (ShowBottomBorder) {
+            using (var pen = new Pen(RaidPalette.RowLine, 1f))
+                g.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+        }
+    }
+
+    void DrawIconBox(Graphics g, float x, float y, float size, float radius) {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var box = RaidPalette.RoundPath(x + 0.75f, y + 0.75f, size - 1.5f, size - 1.5f, radius))
+        using (var back = new SolidBrush(RaidPalette.IconBg))
+        using (var edge = RaidPalette.RarityBrush(Rarity, x, size))
+        using (var pen = new Pen(edge, 1.5f)) {
+            GraphicsState state = g.Save();
+            try {
+                g.FillPath(back, box);
+                if (IconImage != null) {
+                    g.SetClip(box, CombineMode.Intersect);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(IconImage, x, y, size, size);
+                }
+            } finally {
+                g.Restore(state);
+            }
+            g.DrawPath(pen, box);
+        }
+    }
+}
+
+public class RaidSlimScroll : Control {
+    readonly ScrollableControl target;
+    readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
+    int range, page, pos, grab;
+    bool hover, drag;
+
+    public RaidSlimScroll(ScrollableControl target) {
+        this.target = target;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        BackColor = RaidPalette.Bg;
+        Visible = false;
+        watch.Interval = 40;
+        watch.Tick += delegate { Sync(); };
+        watch.Start();
+    }
+
+    public void Sync() {
+        if (IsDisposed || target == null || target.IsDisposed || !target.IsHandleCreated) return;
+        int r = target.DisplayRectangle.Height;
+        int p = target.ClientSize.Height;
+        int at = -target.AutoScrollPosition.Y;
+        if (r == range && p == page && at == pos) return;
+        range = r; page = p; pos = at;
+        bool show = page > 0 && range > page + 1;
+        if (Visible != show) Visible = show;
+        Invalidate();
+    }
+
+    Rectangle Thumb() {
+        if (range <= page || page <= 0) return Rectangle.Empty;
+        int h = Math.Min(Height, Math.Max(24, (int)((long)Height * page / range)));
+        int maxPos = Math.Max(1, range - page);
+        int clamped = Math.Max(0, Math.Min(maxPos, pos));
+        int y = (int)((long)(Height - h) * clamped / maxPos);
+        return new Rectangle(0, y, Width, h);
+    }
+
+    void ScrollTo(int to) {
+        Sync();
+        int maxPos = Math.Max(0, range - page);
+        int clamped = Math.Max(0, Math.Min(maxPos, to));
+        target.AutoScrollPosition = new Point(0, clamped);
+        Sync();
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        e.Graphics.Clear(BackColor);
+        Rectangle t = Thumb();
+        if (t.IsEmpty) return;
+        int w = (hover || drag) ? 6 : 4;
+        Color color = drag ? Color.FromArgb(189, 189, 189) : hover ? Color.FromArgb(110, 110, 110) : Color.FromArgb(58, 58, 58);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        float x = (Width - w) / 2f, y = t.Y + 1, h = Math.Max(w + 1, t.Height - 2);
+        using (var path = RaidPalette.RoundPath(x, y, w, h, w / 2f))
+        using (var brush = new SolidBrush(color)) {
+            e.Graphics.FillPath(brush, path);
+        }
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) {
+        if (e.Button != MouseButtons.Left) return;
+        Rectangle t = Thumb();
+        if (e.Y >= t.Top && e.Y < t.Bottom) { drag = true; grab = e.Y - t.Top; Invalidate(); }
+        else ScrollTo(pos + (e.Y < t.Top ? -page : page));
+    }
+    protected override void OnMouseMove(MouseEventArgs e) {
+        if (!drag) return;
+        int free = Height - Thumb().Height;
+        if (free > 0) ScrollTo((int)Math.Round((double)(e.Y - grab) * Math.Max(1, range - page) / free));
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { drag = false; Invalidate(); }
+    protected override void Dispose(bool disposing) { if (disposing) watch.Dispose(); base.Dispose(disposing); }
+}
+
+public class RaidScrollHost : Panel {
+    public readonly ScrollableControl Target;
+    public readonly RaidSlimScroll Bar;
+
+    public RaidScrollHost(ScrollableControl target) {
+        Target = target;
+        Dock = DockStyle.Fill;
+        BackColor = RaidPalette.Bg;
+        Bar = new RaidSlimScroll(target);
+        target.Dock = DockStyle.None;
+        Controls.Add(Bar);
+        Controls.Add(target);
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent) {
+        base.OnLayout(levent);
+        int w = ClientSize.Width;
+        int h = ClientSize.Height;
+        if (w < 40) return;
+        if (Target != null && !Target.IsDisposed) {
+            int tw = w + SystemInformation.VerticalScrollBarWidth;
+            if (Target.Left != 0 || Target.Top != 0 || Target.Width != tw || Target.Height != h)
+                Target.SetBounds(0, 0, tw, h);
+        }
+        int bx = w - 10;
+        if (Bar.Left != bx || Bar.Top != 0 || Bar.Width != 10 || Bar.Height != h)
+            Bar.SetBounds(bx, 0, 10, Math.Max(0, h - 2));
+        Bar.BringToFront();
+        Bar.Sync();
     }
 }
 '@
@@ -4167,6 +4807,10 @@ $script:Icons = @{
     'check'          = @('M 20 6 L 9 17 L 4 12', $false, 2.2)
     'cancel'         = @('M 18 6 L 6 18 M 6 6 L 18 18', $false, 1.8)
     'help'           = @('M 12 2 C 17.52 2 22 6.48 22 12 C 22 17.52 17.52 22 12 22 C 6.48 22 2 17.52 2 12 C 2 6.48 6.48 2 12 2 Z M 9.09 9 C 9.55 7.65 10.95 6.8 12.4 7.03 C 13.85 7.27 14.92 8.53 14.92 10 C 14.92 12 11.92 13 11.92 13 M 12 16.9 L 12 17.1', $false, 1.8)
+    'telegram'       = @('M 22 2 L 11 13 M 22 2 L 15 22 L 11 13 L 2 9 L 22 2 Z', $false, 1.9)
+    'bell'           = @('M 18 8 C 18 4.69 15.31 2 12 2 C 8.69 2 6 4.69 6 8 C 6 15 3 17 3 17 L 21 17 C 21 17 18 15 18 8 M 13.73 21 C 13.37 21.62 12.71 22 12 22 C 11.29 22 10.63 21.62 10.27 21', $false, 1.8)
+    'bell-off'       = @('M 8.7 3 C 9.7 2.36 10.8 2 12 2 C 15.31 2 18 4.69 18 8 C 18 10.3 18.4 12.2 18.9 13.6 M 17 17 L 3 17 C 3 17 6 15 6 8 C 6 7.3 6.1 6.6 6.3 6 M 13.73 21 C 13.37 21.62 12.71 22 12 22 C 11.29 22 10.63 21.62 10.27 21 M 2 2 L 22 22', $false, 1.8)
+    'refresh'        = @('M 21 4 L 21 9.5 L 15.5 9.5 M 20.5 14.5 C 19.4 18.3 16 21 12 21 C 7.03 21 3 16.97 3 12 C 3 7.03 7.03 3 12 3 C 15.6 3 18.7 5.1 20.1 8.1', $false, 1.8)
 }
 $script:Tips = New-Object System.Windows.Forms.ToolTip
 $script:Tips.InitialDelay = 200; $script:Tips.ReshowDelay = 50
@@ -5149,10 +5793,93 @@ $script:RaidGuide = @(
     @('Click the token in the answer to copy it', 'The bot sees it by itself. Keep the token secret.'),
     @('Press Start in your new bot, then send /raids', 'Leave its window open, and do not minimize the games.')
 )
-# Raid Bot.bat does the setup the first time, and only starts the bot after that.
+$script:RaidBotProc = $null
+function Sync-RaidBotErrors {
+    $loggedErr = $false
+    try {
+        $errFile = Join-Path $PSScriptRoot 'raid-bot.error.log'
+        if (Test-Path -LiteralPath $errFile) {
+            $msg = "$(Get-Content -LiteralPath $errFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim()
+            Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+            if ($msg) { Write-Log "Raid bot error: $msg"; $loggedErr = $true }
+        }
+    } catch { }
+    if ($script:RaidBotProc -and $script:RaidBotProc.HasExited) {
+        $ec = 0
+        try { $ec = [int]$script:RaidBotProc.ExitCode } catch { }
+        $script:RaidBotProc = $null
+        if ($ec -ne 0 -and -not $loggedErr) { Write-Log "Raid bot stopped unexpectedly (exit code $ec)." }
+    }
+}
+# Raid Bot.bat does the setup the first time; once configured, start RaidBot.ps1 directly with -PauseOnError so errors stay visible and get logged.
 function Start-RaidBotWindow {
-    try { Start-Process -FilePath (Join-Path $PSScriptRoot 'Raid Bot.bat') -WorkingDirectory $PSScriptRoot; Write-Log 'Raid bot: opened its window' }
-    catch { Write-Log "Raid bot: could not open Raid Bot.bat: $($_.Exception.Message)" }
+    if ((Test-RaidBotRunning) -or ($script:RaidBotProc -and -not $script:RaidBotProc.HasExited)) {
+        Write-Log 'Raid bot is already running.'
+        Update-RaidBotUi
+        return
+    }
+    try {
+        $errFile = Join-Path $PSScriptRoot 'raid-bot.error.log'
+        if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue }
+        if (Test-RaidBotConfigured) {
+            $scriptPath = Join-Path $PSScriptRoot 'RaidBot.ps1'
+            if (-not (Test-Path -LiteralPath $scriptPath)) {
+                Write-Log 'Raid bot: RaidBot.ps1 was not found.'
+                return
+            }
+            $script:RaidBotProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$scriptPath`"", '-PauseOnError') -WorkingDirectory $PSScriptRoot -PassThru
+        } else {
+            $script:RaidBotProc = Start-Process -FilePath (Join-Path $PSScriptRoot 'Raid Bot.bat') -WorkingDirectory $PSScriptRoot -PassThru
+        }
+        Write-Log 'Raid bot: opened its window.'
+    } catch {
+        $script:RaidBotProc = $null
+        Write-Log "Raid bot: could not open Raid Bot: $($_.Exception.Message)"
+    }
+}
+
+function Stop-RaidBotWindow {
+    $botScript = Join-Path $PSScriptRoot 'RaidBot.ps1'
+    $pattern = [regex]::Escape($botScript)
+    $stopped = 0
+    $batParents = @{}
+    try {
+        $procs = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $pattern })
+        foreach ($p in $procs) {
+            $parentId = [int]$p.ParentProcessId
+            if ($parentId -gt 0) {
+                $par = Get-CimInstance Win32_Process -Filter "ProcessId=$parentId" -ErrorAction SilentlyContinue
+                if ($par -and $par.Name -ieq 'cmd.exe' -and $par.CommandLine -match 'Raid Bot\.bat') {
+                    $batParents[$parentId] = $true
+                }
+            }
+            $gp = Get-Process -Id ([int]$p.ProcessId) -ErrorAction SilentlyContinue
+            if ($gp) {
+                try { [void]$gp.CloseMainWindow() } catch { }
+                $deadline = (Get-Date).AddMilliseconds(400)
+                while (-not $gp.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 40; $gp.Refresh() }
+                if (-not $gp.HasExited) { try { Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue } catch { } }
+                $stopped++
+            }
+        }
+        foreach ($cmdPid in @($batParents.Keys)) {
+            try { Stop-Process -Id $cmdPid -Force -ErrorAction SilentlyContinue } catch { }
+        }
+    } catch {
+        Write-Log "Raid bot: could not stop it: $($_.Exception.Message)"
+    }
+    if ($stopped -gt 0) { Write-Log 'Raid bot: closed.' }
+    $script:RaidBotProc = $null
+    Update-RaidBotUi
+    Sync-RaidViewWatchState
+    Update-MacroSubTabDots
+}
+
+function Toggle-RaidBotWindow {
+    if (Test-RaidBotRunning) { Stop-RaidBotWindow } else { Start-RaidBotWindow }
+    Update-RaidBotUi
+    Sync-RaidViewWatchState
+    Update-MacroSubTabDots
 }
 function Show-RaidGuide {
     $wide = 420; $foot = 78 + 46 * $script:RaidGuide.Count + 6
@@ -5194,8 +5921,9 @@ function Show-RaidGuide {
     $close.Size = New-Object System.Drawing.Size(68, 30); $close.Location = New-Object System.Drawing.Point(($wide - 180), ($foot + 12))
     $close.BackColor = $script:C.Btn; $close.ForeColor = $script:C.Fg; $close.DialogResult = 'Cancel'
     $close.BorderColor = $script:C.Line; $close.HoverBorderColor = (RGB '#3a3e48'); $close.CornerRadius = 6
+    $botRunning = Test-RaidBotRunning
     $ok = New-Object SmoothTextButton
-    $ok.Text = 'Start bot'; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
+    $ok.Text = if ($botRunning) { 'Stop bot' } else { 'Start bot' }; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
     $ok.Size = New-Object System.Drawing.Size(84, 30); $ok.Location = New-Object System.Drawing.Point(($wide - 104), ($foot + 12))
     $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::Black; $ok.CornerRadius = 6; $ok.DialogResult = 'OK'
     $f.Controls.AddRange(@($x, $divFoot, $close, $ok))
@@ -5216,7 +5944,7 @@ function Show-RaidGuide {
     $start = $false
     try { $shade.Show($script:form); $start = $f.ShowDialog($shade) -eq 'OK' }
     finally { $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate() }
-    if ($start) { Start-RaidBotWindow }
+    if ($start) { if ($botRunning) { Stop-RaidBotWindow } else { Start-RaidBotWindow } }
 }
 
 function Invoke-EditMacroTimer([string]$acctName, [string]$kind) {
@@ -5246,6 +5974,7 @@ function Wait-Ui($ms) {   # sleeps while keeping the window responsive
 }
 
 function Set-BossUi {
+    if ($script:AplSubTab -eq 'rewards') { $script:lblBoss.Visible = $false; return }
     if ($script:Cfg.MacrosPaused) { $script:lblBoss.Text = 'All macros are paused. Click the Resume icon at the top right to continue.'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
     if ($script:Boss.Running) { $script:lblBoss.Text = 'Running Boss Rush / raid / food checks...'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
     if ($script:chkBoss.Checked) {
@@ -5271,7 +6000,7 @@ function Update-Tick {
     foreach ($p in $procs) {
         if (-not $script:Seen.ContainsKey($p.Id)) {
             $script:Seen[$p.Id] = $true
-            if ($script:chkPrio.Checked) { try { $p.PriorityClass = 'BelowNormal' } catch { } }
+            if (-not $script:IsPreview -and $script:chkPrio.Checked) { try { $p.PriorityClass = 'BelowNormal' } catch { } }
         }
     }
     foreach ($k in @($script:Seen.Keys)) { if (-not ($procs.Id -contains $k)) { $script:Seen.Remove($k) } }
@@ -5293,18 +6022,20 @@ function Update-Tick {
     }
 
     # a bound client that stayed open on a disconnect screen, or froze: close it so the rejoin logic below brings it back
-    foreach ($name in @($script:Bindings.Keys)) {
-        $b = $script:Bindings[$name]; $st = $script:Logs[$b.Pid]
-        $why = Get-CloseReason $st $now
-        if ($why) {
-            $acct = Find-Account $name
-            if ($script:chkRejoin.Checked -and $acct -and $acct.Rejoin) {
-                $st.Killed = $true
-                Write-Log "'$name' $why. Closing the client so it can rejoin."
-                try { Stop-Process -Id $b.Pid -Force -ErrorAction Stop } catch { }
-            } elseif (-not $st.Reason -and -not $st.FrozenLogged) {
-                $st.FrozenLogged = $true
-                Write-Log "'$name' $why. Rejoin is off for it, so it stays open."
+    if (-not $script:IsPreview) {
+        foreach ($name in @($script:Bindings.Keys)) {
+            $b = $script:Bindings[$name]; $st = $script:Logs[$b.Pid]
+            $why = Get-CloseReason $st $now
+            if ($why) {
+                $acct = Find-Account $name
+                if ($script:chkRejoin.Checked -and $acct -and $acct.Rejoin) {
+                    $st.Killed = $true
+                    Write-Log "'$name' $why. Closing the client so it can rejoin."
+                    try { Stop-Process -Id $b.Pid -Force -ErrorAction Stop } catch { }
+                } elseif (-not $st.Reason -and -not $st.FrozenLogged) {
+                    $st.FrozenLogged = $true
+                    Write-Log "'$name' $why. Rejoin is off for it, so it stays open."
+                }
             }
         }
     }
@@ -5408,38 +6139,42 @@ function Update-Tick {
             $script:Bindings.Remove($name)
             $lived = [int]($now - $b.At).TotalSeconds
             Write-Log "'$name' client closed after ${lived}s."
-            if ($lived -gt 120) { $script:Tries[$name] = 0 }
-            $acct = Find-Account $name
-            if ($script:chkRejoin.Checked -and $acct -and $acct.Rejoin) { [void](Add-Rejoin $name $now) }
-        }
-    }
-
-    # rejoins that are due join the launch queue
-    foreach ($name in @($script:Due.Keys)) {
-        if ($now -ge $script:Due[$name]) {
-            $script:Due.Remove($name)
-            $acct = Find-Account $name
-            if ($acct -and -not $script:Bindings.ContainsKey($name)) { [void](Add-ToQueue $acct 0) }
-        }
-    }
-
-    # Do not let a slow launch overlap the next account or claim its client.
-    if ($script:Queue.Count -and -not $script:Pending.Count -and -not $script:StoppedLaunches.Count -and -not $installing -and $now -ge $script:LaunchAfter) {
-        $head = $script:Queue[0]
-        if ($now -ge $head.NotBefore) {
-            $script:Queue.RemoveAt(0)
-            $acct = Find-Account $head.Name
-            if ($acct -and -not $script:Bindings.ContainsKey($acct.Name)) {
-                Start-Account $acct
-                if ($script:Pending.Count -and $script:Queue.Count -and -not $procs.Count) {
-                    $script:Pending[0].ColdStart = $true
-                }
+            if (-not $script:IsPreview) {
+                if ($lived -gt 120) { $script:Tries[$name] = 0 }
+                $acct = Find-Account $name
+                if ($script:chkRejoin.Checked -and $acct -and $acct.Rejoin) { [void](Add-Rejoin $name $now) }
             }
         }
     }
 
-    Update-FpsCap
-    Update-Mute
+    if (-not $script:IsPreview) {
+        # rejoins that are due join the launch queue
+        foreach ($name in @($script:Due.Keys)) {
+            if ($now -ge $script:Due[$name]) {
+                $script:Due.Remove($name)
+                $acct = Find-Account $name
+                if ($acct -and -not $script:Bindings.ContainsKey($name)) { [void](Add-ToQueue $acct 0) }
+            }
+        }
+
+        # Do not let a slow launch overlap the next account or claim its client.
+        if ($script:Queue.Count -and -not $script:Pending.Count -and -not $script:StoppedLaunches.Count -and -not $installing -and $now -ge $script:LaunchAfter) {
+            $head = $script:Queue[0]
+            if ($now -ge $head.NotBefore) {
+                $script:Queue.RemoveAt(0)
+                $acct = Find-Account $head.Name
+                if ($acct -and -not $script:Bindings.ContainsKey($acct.Name)) {
+                    Start-Account $acct
+                    if ($script:Pending.Count -and $script:Queue.Count -and -not $procs.Count) {
+                        $script:Pending[0].ColdStart = $true
+                    }
+                }
+            }
+        }
+
+        Update-FpsCap
+        Update-Mute
+    }
 
     $script:FreeGb = [Skin]::FreeGb()
     $mb = [int](($procs | Measure-Object WorkingSet64 -Sum).Sum / 1MB)
@@ -5485,9 +6220,13 @@ function Update-Tick {
 
     Set-BossUi
     Update-BossTimers
-    if ($script:Cfg.ActiveMacro -eq 'apl') { Update-BossSchedule $procs }
-    Update-AfkSchedule $procs
-    Update-AutoUpdate $PSScriptRoot
+    if (-not $script:IsPreview) {
+        if ($script:Cfg.ActiveMacro -eq 'apl') { Update-BossSchedule $procs }
+        Update-AfkSchedule $procs
+    }
+    Update-RaidViewTick
+    Update-RaidBotUi
+    if (-not $script:IsPreview) { Update-AutoUpdate $PSScriptRoot }
 }
 
 function Update-AccountList($procs = $null) {
@@ -5693,6 +6432,10 @@ function Update-MacroSubTabDots {
         $script:tabPixelmas.DotOn = [bool]$script:chkPixelmas.Checked
         $script:tabPixelmas.RefreshState()
     }
+    if ($script:tabRewards -and -not $script:tabRewards.IsDisposed) {
+        $script:tabRewards.DotOn = [bool](($script:chkRaidWatch -and $script:chkRaidWatch.Checked) -or (Test-RaidBotActive))
+        $script:tabRewards.RefreshState()
+    }
 }
 
 function Set-ActiveMacro($key) {
@@ -5736,6 +6479,28 @@ function Update-PauseUi {
     $script:Tips.SetToolTip($b, $tip)
 }
 
+$script:RaidBotUiSig = ''
+function Update-RaidBotUi {
+    if (-not $script:IsSnapshot) { Sync-RaidBotErrors }
+    $b = $script:btnRaidBot
+    if (-not $b -or $b.IsDisposed) { return }
+    $configured = if ($script:IsSnapshot) { $true } else { Test-RaidBotConfigured }
+    $running = if ($script:IsSnapshot) { $true } else { Test-RaidBotRunning }
+    $show = [bool]($configured -or $running)
+    $sig = "$show|$running"
+    if ($sig -eq $script:RaidBotUiSig) { return }
+    $script:RaidBotUiSig = $sig
+    $b.Visible = $show
+    if ($show) {
+        $b.DotMode = if ($running) { 1 } else { 0 }
+        $b.Text = ''
+        $tip = if ($running) { 'Stop Raid bot' } else { 'Start Raid bot' }
+        $b.AccessibleName = $tip
+        $b.FitWidth(); $b.Invalidate()
+        $script:Tips.SetToolTip($b, $tip)
+    }
+}
+
 function Set-ActivePage($pageId) {
     if (-not $script:pages.ContainsKey($pageId)) { return }
     $script:ActivePage = $pageId
@@ -5756,7 +6521,10 @@ function Set-ActivePage($pageId) {
     if ($script:lblPageTitle) { $script:lblPageTitle.Text = [string]$titles[$pageId] }
     if ($script:lblSaved) { $script:lblSaved.Visible = ($pageId -eq 'accounts' -and [bool]$script:lblSaved.Text) }
     Update-PageHeaderCounts
-    if ($pageId -eq 'macro_apl') { Rebuild-MacroRows $false; Layout-MacroTable; Update-BossTimers }
+    if ($pageId -eq 'macro_apl') {
+        if ($script:AplSubTab -eq 'rewards') { Update-RaidRewardsView $true }
+        else { Rebuild-MacroRows $false; Layout-MacroTable; Update-BossTimers }
+    }
     if ($pageId -eq 'clients') {
         Update-Screens
         if ($script:pickScreen) { Update-Choice $script:pickScreen }
@@ -5799,13 +6567,24 @@ function Layout-SidebarControls {
 
 function Set-AplSubTab($tab) {
     $script:AplSubTab = $tab
-    $script:tabBoss.IsActive = ($tab -eq 'bossrush'); $script:tabFeed.IsActive = ($tab -eq 'autofeed'); $script:tabPixelmas.IsActive = ($tab -eq 'pixelmas')
-    $script:tabBoss.RefreshState(); $script:tabFeed.RefreshState(); $script:tabPixelmas.RefreshState()
+    $isRewards = ($tab -eq 'rewards')
+    $script:tabBoss.IsActive = ($tab -eq 'bossrush'); $script:tabFeed.IsActive = ($tab -eq 'autofeed'); $script:tabPixelmas.IsActive = ($tab -eq 'pixelmas'); $script:tabRewards.IsActive = $isRewards
+    $script:tabBoss.RefreshState(); $script:tabFeed.RefreshState(); $script:tabPixelmas.RefreshState(); $script:tabRewards.RefreshState()
     $script:chkBoss.Visible = ($tab -eq 'bossrush')
     $script:chkFood.Visible = ($tab -eq 'autofeed')
     $script:chkPixelmas.Visible = ($tab -eq 'pixelmas')
-    Rebuild-MacroRows $true
-    Update-BossTimers
+    $script:chkRaidWatch.Visible = $isRewards
+    $script:macroTableHeader.Visible = -not $isRewards
+    $script:macroRowsHost.Visible = -not $isRewards
+    $script:pnlRewards.Visible = $isRewards
+    if ($isRewards) {
+        $script:lblBoss.Visible = $false
+        Update-RaidRewardsView $true
+    } else {
+        Set-BossUi
+        Rebuild-MacroRows $true
+        Update-BossTimers
+    }
 }
 
 function Layout-MacroTable {
@@ -6105,7 +6884,8 @@ function New-GhostBtn($text, $icon, $primary = $false, $danger = $false) {
 function Build-Form {
     $form = New-Object DarkChromeForm
     $script:form = $form
-    $form.Text = 'Multi Roblox Manager'; $form.StartPosition = 'CenterScreen'; $form.Size = New-Object System.Drawing.Size(1176, 688)
+    $script:WindowTitle = if ($script:IsPreview) { 'Multi Roblox Manager (Dev Preview)' } else { 'Multi Roblox Manager' }
+    $form.Text = $script:WindowTitle; $form.StartPosition = 'CenterScreen'; $form.Size = New-Object System.Drawing.Size(1176, 688)
     $form.MinimumSize = New-Object System.Drawing.Size(976, 588); $form.BackColor = $script:C.Bg; $form.ForeColor = $script:C.Fg; $form.Font = $script:F.Reg12
     $script:AppIcon = New-AppIcon; $form.Icon = $script:AppIcon
     $script:LastProcCount = 0; $script:LastRamMb = 0
@@ -6133,7 +6913,7 @@ function Build-Form {
         $g.FillEllipse($br, 14, 10, 16, 16)
         $br.Dispose()
         [Skin]::DrawText($g, 'M', $script:F.Bold10, (New-Object System.Drawing.Rectangle(14, 10, 16, 16)), [System.Drawing.Color]::Black, [System.Drawing.ContentAlignment]::MiddleCenter, $false)
-        [Skin]::DrawText($g, 'Multi Roblox Manager', $script:F.Semi12, (New-Object System.Drawing.Rectangle(40, 0, 300, ($s.Height - 1))), $script:C.Fg, [System.Drawing.Color]::Black, [System.Drawing.ContentAlignment]::MiddleLeft, $false)
+        [Skin]::DrawText($g, $script:WindowTitle, $script:F.Semi12, (New-Object System.Drawing.Rectangle(40, 0, 300, ($s.Height - 1))), $script:C.Fg, [System.Drawing.Color]::Black, [System.Drawing.ContentAlignment]::MiddleLeft, $false)
     })
 
     $titleRight = New-Flow; $titleRight.Dock = 'Right'; $titleRight.AutoSize = $true; $titleRight.AutoSizeMode = 'GrowAndShrink'
@@ -6148,13 +6928,20 @@ function Build-Form {
     $btnCls.Add_Click({ $script:form.Close() })
     $form.Add_Resize({ if ($script:btnMax) { $script:btnMax.IsMaximized = ($script:form.WindowState -eq 'Maximized'); $script:btnMax.Invalidate() } })
     $form.Add_SizeChanged({ if ($script:btnMax) { $script:btnMax.IsMaximized = ($script:form.WindowState -eq 'Maximized'); $script:btnMax.Invalidate() } })
+    $script:btnRaidBot = New-GhostBtn '' 'telegram'
+    $script:btnRaidBot.IconSize = 13
+    $script:btnRaidBot.TabStop = $false
+    $script:btnRaidBot.Margin = New-Object System.Windows.Forms.Padding(0, 5, 4, 0)
+    $script:btnRaidBot.Visible = $false
+    $script:btnRaidBot.Add_Click({ Toggle-RaidBotWindow })
+    Update-RaidBotUi
     $script:btnPauseMacros = New-GhostBtn '' 'pause'
     $script:btnPauseMacros.IconSize = 12
     $script:btnPauseMacros.TabStop = $false
     $script:btnPauseMacros.Margin = New-Object System.Windows.Forms.Padding(0, 5, 6, 0)
     $script:btnPauseMacros.Add_Click({ Set-MacrosPaused (-not $script:Cfg.MacrosPaused) })
     Update-PauseUi
-    $titleRight.Controls.AddRange(@($script:btnInstallUpdate, $script:btnPauseMacros, $btnMin, $script:btnMax, $btnCls))
+    $titleRight.Controls.AddRange(@($script:btnInstallUpdate, $script:btnRaidBot, $script:btnPauseMacros, $btnMin, $script:btnMax, $btnCls))
     $titleBar.Controls.Add($titleLeft); $titleBar.Controls.Add($titleRight)
     $form.Controls.Add($titleBar)
 
@@ -6397,9 +7184,13 @@ function Build-Form {
     $script:tabPixelmas = New-Object SubTabButton
     $script:tabPixelmas.Text = 'Pixelmas'; $script:tabPixelmas.Font = $script:F.Med12; $script:tabPixelmas.ShowDot = $true; $script:tabPixelmas.IsActive = $false; $script:tabPixelmas.Height = 39
     $script:tabPixelmas.FitWidth(); $script:tabPixelmas.Location = New-Object System.Drawing.Point(($script:tabFeed.Right + 20), 0)
+    $script:tabRewards = New-Object SubTabButton
+    $script:tabRewards.Text = 'Raid Rewards'; $script:tabRewards.Font = $script:F.Med12; $script:tabRewards.ShowDot = $true; $script:tabRewards.IsActive = $false; $script:tabRewards.Height = 39
+    $script:tabRewards.FitWidth(); $script:tabRewards.Location = New-Object System.Drawing.Point(($script:tabPixelmas.Right + 20), 0)
     $script:tabBoss.Add_Click({ Set-AplSubTab 'bossrush' })
     $script:tabFeed.Add_Click({ Set-AplSubTab 'autofeed' })
     $script:tabPixelmas.Add_Click({ Set-AplSubTab 'pixelmas' })
+    $script:tabRewards.Add_Click({ Set-AplSubTab 'rewards' })
 
     $script:chkBoss = New-Toggle 'Auto 1h' ([bool]$script:Cfg.BossRush)
     $script:chkBoss.Visible = $true
@@ -6407,8 +7198,10 @@ function Build-Form {
     $script:chkFood.Visible = $false
     $script:chkPixelmas = New-Toggle 'Auto raid' ([bool]$script:Cfg.Pixelmas)
     $script:chkPixelmas.Visible = $false
-    $subBar.RightPinControls = [System.Windows.Forms.Control[]]@($script:chkBoss, $script:chkFood, $script:chkPixelmas)
-    $subBar.Controls.AddRange(@($script:tabBoss, $script:tabFeed, $script:tabPixelmas, $script:chkBoss, $script:chkFood, $script:chkPixelmas))
+    $script:chkRaidWatch = New-Toggle 'Track raids' ([bool]$script:Cfg.RaidWatch)
+    $script:chkRaidWatch.Visible = $false
+    $subBar.RightPinControls = [System.Windows.Forms.Control[]]@($script:chkBoss, $script:chkFood, $script:chkPixelmas, $script:chkRaidWatch)
+    $subBar.Controls.AddRange(@($script:tabBoss, $script:tabFeed, $script:tabPixelmas, $script:tabRewards, $script:chkBoss, $script:chkFood, $script:chkPixelmas, $script:chkRaidWatch))
 
     $script:lblBoss = New-Object CrispLabel
     $script:lblBoss.Dock = 'Top'; $script:lblBoss.Height = 22; $script:lblBoss.BackColor = $script:C.Bg
@@ -6441,6 +7234,9 @@ function Build-Form {
 
     $macroSpacer = New-Object System.Windows.Forms.Panel; $macroSpacer.Dock = 'Top'; $macroSpacer.Height = 12; $macroSpacer.BackColor = $script:C.Bg
 
+    $script:pnlRewards = Build-RaidRewardsPanel
+
+    $pgApl.Controls.Add($script:pnlRewards)
     $pgApl.Controls.Add($macroRows)
     $pgApl.Controls.Add($macroHeader)
     $pgApl.Controls.Add($script:lblBoss)
@@ -6594,7 +7390,8 @@ function Build-Form {
         @($script:chkAuto, 'Launch all accounts when the manager starts'), @($script:chkPrio, 'Run Roblox clients at lower priority'),
         @($script:chkTray, 'Minimize to the tray'), @($script:chkWin, 'Start with Windows'), @($script:chkBoss, 'Auto Boss Rush every hour'),
         @($script:chkFood, 'Auto Feed: keep each account on its own food. Turning it on checks everyone now'),
-        @($script:chkPixelmas, 'Pixelmas event: solo the Krampus raid on Blizzard. Turning it on checks everyone now'))
+        @($script:chkPixelmas, 'Pixelmas event: solo the Krampus raid on Blizzard. Turning it on checks everyone now'),
+        @($script:chkRaidWatch, 'Track raid rewards from open games'))
     foreach ($h in $hints) { $script:Tips.SetToolTip($h[0], $h[1]) }
 
     # ---- actions
@@ -6705,7 +7502,7 @@ function Build-Form {
 
     # ---- tray icon
     $script:notify = New-Object System.Windows.Forms.NotifyIcon
-    $script:notify.Icon = $script:AppIcon; $script:notify.Text = 'Multi Roblox Manager'; $script:notify.Visible = $true
+    $script:notify.Icon = $script:AppIcon; $script:notify.Text = $script:WindowTitle; $script:notify.Visible = (-not $script:IsPreview -and -not $script:IsSnapshot)
     $menu = New-Object System.Windows.Forms.ContextMenuStrip
     $miShow = $menu.Items.Add('Show'); $miExit = $menu.Items.Add('Exit')
     $script:notify.ContextMenuStrip = $menu
@@ -6733,6 +7530,9 @@ function Build-Form {
         if ($script:chkPixelmas.Checked) { Reset-PixelmasTimers } else { $script:Boss.Abort = $true }
         Save-Config; Set-BossUi; Update-MacroSubTabDots; Update-BossTimers
     })
+    $script:chkRaidWatch.Add_CheckedChanged({
+        Save-Config; Sync-RaidViewWatchState; Update-MacroSubTabDots; Update-RaidRewardsView $true
+    })
     $script:chkRejoin.Add_CheckedChanged({
         $on = [bool]$script:chkRejoin.Checked
         if ($script:boxRejoinDelay) { $script:boxRejoinDelay.Enabled = $on }
@@ -6759,24 +7559,32 @@ function Build-Form {
     $script:timer = $timer
 
     $form.Add_FormClosing({ param($s, $e)
-        if (-not $script:IsSnapshot -and -not $script:UpdatingRestart -and $e.CloseReason -ne 'WindowsShutDown' -and ($script:Bindings.Count -gt 0 -or $script:Due.Count -gt 0)) {
+        if (-not $script:IsSnapshot -and -not $script:IsPreview -and -not $script:UpdatingRestart -and $e.CloseReason -ne 'WindowsShutDown' -and ($script:Bindings.Count -gt 0 -or $script:Due.Count -gt 0)) {
             $ans = [System.Windows.Forms.MessageBox]::Show("Accounts are running. Closing the manager turns off the multi-instance lock and auto-rejoin (the Roblox clients themselves keep running).`n`nClose anyway?",
                 'Multi Roblox', 'YesNo', 'Question')
             if ($ans -ne 'Yes') { $e.Cancel = $true; return }
         }
         Stop-UpdateJob
+        Stop-RaidViewWatch
+        Clear-RaidIconCache
+        Cleanup-RaidViewSnapshot
         if ($script:copyResetTimer) { $script:copyResetTimer.Stop(); $script:copyResetTimer.Dispose() }
         [UiAnimator]::Shutdown()
         [Skin]::ClearTextCache()
         $script:Boss.Abort = $true
-        $script:timer.Stop(); if (-not $script:IsSnapshot) { Restore-FpsCap; Restore-Volume }; Save-Config; Disable-Lock
+        $script:timer.Stop()
+        if (-not $script:IsSnapshot -and -not $script:IsPreview) { Restore-FpsCap; Restore-Volume; Save-Config; Disable-Lock }
         $script:notify.Visible = $false; $script:notify.Dispose()
     })
     $form.Add_Shown({
         Layout-SidebarControls
         Update-MacroActiveUi
+        Update-RaidBotUi
+        Initialize-RaidView
+        Update-MacroSubTabDots
         Set-ActivePage 'accounts'
-        if (Enable-Lock) { Write-Log 'Multi-instance lock acquired. Add accounts below, or launch Roblox yourself.' }
+        if ($script:IsPreview) { Write-Log 'Dev preview mode: running alongside another manager (read-only config; lock, macros and auto-rejoin disabled).' }
+        elseif (Enable-Lock) { Write-Log 'Multi-instance lock acquired. Add accounts below, or launch Roblox yourself.' }
         else { Write-Log 'Roblox is already running, so the lock is OFF. Click Multi-instance to close it and turn the lock on.' }
         if ($script:ConfigLinkProblem) { Write-Log $script:ConfigLinkProblem }
         if ($script:ConfigProblem) { Write-Log $script:ConfigProblem }
@@ -6785,7 +7593,7 @@ function Build-Form {
         Update-LockUi
         try { Update-Tick } catch { Write-Log "Update error: $($_.Exception.Message)" }
         $script:timer.Start()
-        if ($script:chkAuto.Checked -and $script:Accounts.Count -and -not $script:IsSnapshot) { Write-Log 'Launching all accounts on start...'; Start-AllAccounts $false }
+        if ($script:chkAuto.Checked -and $script:Accounts.Count -and -not $script:IsSnapshot -and -not $script:IsPreview) { Write-Log 'Launching all accounts on start...'; Start-AllAccounts $false }
         if ($Minimized) { $script:form.WindowState = 'Minimized' }
     })
     $form
@@ -6812,7 +7620,7 @@ function Wait-Pump([int]$ms) {
 if ($TileOnly) { [void](Invoke-Tile); return }
 try {
     if ($SnapshotDir) { $Snapshot = $SnapshotDir }
-    if (-not $script:IsSnapshot) {
+    if (-not $script:IsSnapshot -and -not $script:IsPreview) {
         # Two managers would overwrite each other's config.json, so a second one shows the first and exits.
         # An update starts the new manager just before the old one closes, so wait a moment for it.
         $first = $false; $asked = $false; $wait = [Diagnostics.Stopwatch]::StartNew()
@@ -6850,6 +7658,10 @@ try {
         Save-FormSnapshot (Join-Path $SnapshotDir '04_macro_autofeed.png')
         Set-AplSubTab 'pixelmas'; Wait-Pump 420
         Save-FormSnapshot (Join-Path $SnapshotDir '08_macro_pixelmas.png')
+        Set-AplSubTab 'rewards'; Set-RaidViewMode 'summary'; Wait-Pump 420
+        Save-FormSnapshot (Join-Path $SnapshotDir '09_macro_rewards.png')
+        Set-RaidViewMode 'kept'; Wait-Pump 420
+        Save-FormSnapshot (Join-Path $SnapshotDir '10_macro_rewards_kept.png')
         Set-ActivePage 'logs'; Wait-Pump 420
         Save-FormSnapshot (Join-Path $SnapshotDir '05_log.png')
         Set-ActivePage 'settings'; Wait-Pump 420

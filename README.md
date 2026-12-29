@@ -13,6 +13,7 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - If the game page opens but Roblox doesn't start, it refreshes the page (F5) after 12 s, up to twice.
 - **Auto Boss Rush (1h)** checks each selected account separately and starts a ready rush with AutoHotkey v2.
 - **Pixelmas** (limited event) has its own tab on the **Anime Pixel Legend** page and solos the Krampus raid on Blizzard for the accounts you choose.
+- **Raid Rewards** tab on the **Anime Pixel Legend** page tracks what your accounts won in raids right inside the manager (with `Last hour` / `Last 24h` / `Last 7d`, account filter, and **Kept** / **Kept log** views).
 - **Raid rewards on Telegram**: an optional bot of your own that shows what your accounts won in raids.
 - **Auto Feed** keeps each account on the food you choose, topping it up or replacing a different one.
 - **Max FPS** gives each account its own frame rate cap.
@@ -115,6 +116,15 @@ The worker opens **Pixelmas > Raid**, presses the right arrow until **Blizzard**
 
 When the event ends, turn **Auto raid** off.
 
+## Raid Rewards (in the manager)
+
+Open **Anime Pixel Legend > Raid Rewards** to track drops directly inside Multi Roblox Manager without running a separate bot window.
+
+- Turn on **Track raids** to watch open Roblox windows passively (it never clicks or moves the mouse). Keep game windows **un-minimized** (covered is fine).
+- Filter by **Last hour / Last 24h / Last 7d** and by account (using the dropdown or clicking a row in the **Accounts** column), and switch between **Kept** (raids won, gems, kept items with owning account(s), salvaged, and scrolls/loot) and paginated **Kept log** (always showing owning account, rarity, grade, stats, boss, and time).
+- Click the bell icon to cycle **Alerts** (**the best**, **all Mythics**, or **off**) for matching desktop tray notifications and Log entries on rare drops or unreadable popups. Clicking an unreadable row in **Kept log** opens its saved popup screenshot.
+- If `Raid Bot.bat` is running against the same folder, the manager automatically pauses its own watcher and reads `raid-rewards.txt` so nothing is recorded twice.
+
 ## Raid rewards on Telegram
 
 A small Telegram bot of your own that shows what your accounts won in raids, so you can check from your phone. It is optional and runs in its own window next to the manager.
@@ -123,7 +133,7 @@ A small Telegram bot of your own that shows what your accounts won in raids, so 
 2. Click the token in BotFather's answer to copy it. The bot sees it by itself, so there is nothing to paste. Keep the token secret: whoever has it controls the bot.
 3. Your new bot opens. Press **Start**, then send `/raids`. From then on the bot only answers you.
 
-You only do this once. After that, `Raid Bot.bat` or **Start bot** just starts the bot.
+You only do this once. After that, a Telegram **Raid bot** icon appears in the title bar to the left of the Pause/Resume icon (with a green dot while running) so you can open or close the bot in one click (`Raid Bot.bat` and **Start bot** also still work).
 
 - While it waits for the token, the bot looks at what you copy, and only for a token. After that it does not look at the clipboard any more.
 - No Telegram on the PC? Log in on [web.telegram.org](https://web.telegram.org) and open [@BotFather](https://t.me/BotFather) there.
@@ -133,7 +143,7 @@ What it does:
 
 - `/raids` shows raids won, gems, scrolls, and what was kept and salvaged, for the last hour, 24 hours or 7 days, for all accounts or one.
 - **Kept items** lists every item that was not salvaged, with its grade and stats.
-- The bot sends a message when an item rarer than Mythic drops, or a Mythic of grade S. The **Messages** button changes that to every Mythic, or off.
+- The bot sends a message when an item rarer than Mythic drops, or a Mythic of grade S. The **Alerts** button changes that to every Mythic, or off.
 - It counts from the moment you start it, only while its window is open, and keeps eight days.
 - It only looks at the game windows and never clicks. Windows may be covered by others, but **not minimized**.
 - Account names come from the manager, so launch the games from there. Any other game shows as "Game without an account".
@@ -193,6 +203,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mute.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdate.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Frozen.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidRewards.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidView.ps1
 ```
 
 The scheduler test simulates four clients across three hourly cycles, including restarts and retries. The raid test requires AutoHotkey v2 and builds synthetic frames from the bundled label samples. It checks all three tabs, Normal through Nightmare to Abyss, the Auto Raid guard and the two Leave Raid clicks. It cannot check actual game rendering or timing. The Pixelmas test plays through a pretend event menu at three window sizes, with ignored clicks and an unknown difficulty.
@@ -208,6 +219,7 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - `MacrosPaused` (default `false`) is the pause icon in the title bar.
 - `ClientLinks` remembers which open game belongs to which account (process ID plus start time), so a restarted manager links them again.
 - `Pixelmas` (default `false`) is the Auto raid switch on the Pixelmas tab. Each account's own `Pixelmas` (default `true`) says whether it joins.
+- `RaidWatch` (default `false`) is the **Track raids** switch on the **Raid Rewards** tab. `RaidAlerts` (`best`, `mythic` or `off`, default `best`) controls its desktop notifications and rare-drop log entries.
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
 
