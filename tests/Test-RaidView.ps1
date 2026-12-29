@@ -175,31 +175,26 @@ try {
     Assert-Same 'two owners single each' $oMap['Pair Blade'] 'alpha, beta'
     Assert-Same 'two owners with counts' $oMap['Multi Orb'] 'alpha x2, beta x1'
 
-    # ---- bot configured & lock mutex detection
-    $botCfg = Join-Path $work 'config.raidbot.json'
-    $script:RaidBotCfgCache = @{ Path = ''; Stamp = ''; Configured = $false }
-    Assert-Same 'missing bot cfg is not configured' (Test-RaidBotConfigured $botCfg) 'False'
-    $fakeTok = "12345678:$('Ab-_5' * 7)"
-    [IO.File]::WriteAllText($botCfg, "{`"Token`":`"$fakeTok`"}", (New-Object Text.UTF8Encoding $false))
-    Assert-Same 'token without admin is not configured' (Test-RaidBotConfigured $botCfg) 'False'
+    # ---- Raid Link: linked, and running
+    $linkCfg = Join-Path $work 'config.raidlink.json'
+    $script:RaidLinkCache = @{ Path = ''; Stamp = ''; Ready = $false }
+    Assert-Same 'not linked without its settings' (Test-RaidLinkReady $linkCfg) 'False'
+    [IO.File]::WriteAllText($linkCfg, '{"Key":"abc"}')
+    Assert-Same 'a key alone is not linked yet' (Test-RaidLinkReady $linkCfg) 'False'
     Start-Sleep -Milliseconds 30
-    [IO.File]::WriteAllText($botCfg, '{"Token":"bad","Admin":"42"}', (New-Object Text.UTF8Encoding $false))
-    Assert-Same 'bad token with admin is not configured' (Test-RaidBotConfigured $botCfg) 'False'
+    [IO.File]::WriteAllText($linkCfg, '{"Key":"abc","Linked":true}')
+    Assert-Same 'linked' (Test-RaidLinkReady $linkCfg) 'True'
     Start-Sleep -Milliseconds 30
-    [IO.File]::WriteAllText($botCfg, "{`"Token`":`"$fakeTok`",`"Admin`":`"42`"}", (New-Object Text.UTF8Encoding $false))
-    Assert-Same 'valid token and admin is configured' (Test-RaidBotConfigured $botCfg) 'True'
+    [IO.File]::WriteAllText($linkCfg, '{"Key":"","Linked":false}')
+    Assert-Same 'removed in the bot' (Test-RaidLinkReady $linkCfg) 'False'
+    Assert-Same 'not running' (Test-RaidLinkRunning $linkCfg) 'False'
+    $lm = New-Object System.Threading.Mutex($false, (Get-RaidLinkMutexName $linkCfg))
+    try { Assert-Same 'running' (Test-RaidLinkRunning $linkCfg) 'True' } finally { $lm.Dispose() }
+    Assert-Same 'not running any more' (Test-RaidLinkRunning $linkCfg) 'False'
 
-    $lockName = Get-RaidBotLockMutexName $botCfg
-    $expectedLock = "RaidBot-$(Get-RaidViewSum ([Text.Encoding]::UTF8.GetBytes($botCfg.ToLowerInvariant())))"
-    Assert-Same 'lock mutex name matches RaidBot.ps1' $lockName $expectedLock
-    Assert-Same 'bot not running before mutex' (Test-RaidBotRunning $botCfg) 'False'
-    $lm = New-Object System.Threading.Mutex($false, $lockName)
-    try {
-        Assert-Same 'bot running while lock mutex held' (Test-RaidBotRunning $botCfg) 'True'
-    } finally {
-        $lm.Dispose()
-    }
-    Assert-Same 'bot not running after lock dispose' (Test-RaidBotRunning $botCfg) 'False'
+    # ---- the lock of somebody's own bot
+    $botCfg = Join-Path $work 'config.raidbot.json'
+    Assert-Same 'lock mutex name matches RaidBot.ps1' (Get-RaidBotLockMutexName $botCfg) "RaidBot-$(Get-RaidViewSum ([Text.Encoding]::UTF8.GetBytes($botCfg.ToLowerInvariant())))"
 
     # ---- regression #1: Sync-RaidLogFromDisk is strictly read-only (never rewrites or drops raids on an 8-day+ log)
     $r1Dir = Join-Path $work 'r1'

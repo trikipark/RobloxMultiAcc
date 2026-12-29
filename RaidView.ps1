@@ -38,7 +38,7 @@ $script:RaidViewState = @{
     AccountItems  = @()
     Controls           = $null
 }
-$script:RaidBotCfgCache = @{ Path = ''; Stamp = ''; Configured = $false }
+$script:RaidLinkCache = @{ Path = ''; Stamp = ''; Ready = $false }
 $script:RaidIconCache = @{}
 
 # ---- pure helpers (testable offline without UI)
@@ -114,42 +114,41 @@ function Get-RaidBotLockMutexName([string]$configPath) {
     return "RaidBot-$hash"
 }
 
-function Test-RaidBotConfigured([string]$configPath = '') {
-    if (-not $configPath) { $configPath = Get-RaidBotConfigPath }
+# ---- Raid Link (RaidLink.ps1): sends this PC's raids to the Pixel Prices bot, in a window of its own
+function Get-RaidLinkConfigPath {
+    return Join-Path $PSScriptRoot 'raid-link\config.raidlink.json'
+}
+
+# RaidLink.ps1 holds a mutex with this name while it runs. The same name with -stop is the event that ends it.
+function Get-RaidLinkMutexName([string]$configPath = '') {
+    if (-not $configPath) { $configPath = Get-RaidLinkConfigPath }
+    return "RaidLink-$(Get-RaidViewSum ([Text.Encoding]::UTF8.GetBytes($configPath.ToLowerInvariant())))"
+}
+
+function Test-RaidLinkRunning([string]$configPath = '') {
+    return Test-RaidMutexExists (Get-RaidLinkMutexName $configPath)
+}
+
+# True once this PC is linked to the bot
+function Test-RaidLinkReady([string]$configPath = '') {
+    if (-not $configPath) { $configPath = Get-RaidLinkConfigPath }
     $stamp = Get-RaidLogStamp $configPath
-    if ($script:RaidBotCfgCache.Path -eq $configPath -and $script:RaidBotCfgCache.Stamp -eq $stamp) {
-        return [bool]$script:RaidBotCfgCache.Configured
+    if ($script:RaidLinkCache.Path -eq $configPath -and $script:RaidLinkCache.Stamp -eq $stamp) {
+        return [bool]$script:RaidLinkCache.Ready
     }
     $ok = $false
     if ($stamp) {
         try {
             $j = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            $hasToken = ("$($j.Token)" -match '(?<![\w:-])\d{6,}:[A-Za-z0-9_-]{30,}')
-            $hasAdmin = ("$($j.Admin)".Trim() -match '^\d+$')
-            $ok = [bool]($hasToken -and $hasAdmin)
+            $ok = [bool]($j.Key -and $j.Linked -eq $true)
         } catch {
-            $ok = $false
+            return $false   # it is just being written
         }
     }
-    $script:RaidBotCfgCache.Path = $configPath
-    $script:RaidBotCfgCache.Stamp = $stamp
-    $script:RaidBotCfgCache.Configured = $ok
+    $script:RaidLinkCache.Path = $configPath
+    $script:RaidLinkCache.Stamp = $stamp
+    $script:RaidLinkCache.Ready = $ok
     return $ok
-}
-
-function Test-RaidBotRunning([string]$configPath = '') {
-    if (-not $configPath) { $configPath = Get-RaidBotConfigPath }
-    $m = $null
-    try {
-        $m = [Threading.Mutex]::OpenExisting((Get-RaidBotLockMutexName $configPath))
-        return $true
-    } catch [Threading.WaitHandleCannotBeOpenedException] {
-        return $false
-    } catch {
-        return $false
-    } finally {
-        if ($m) { $m.Dispose() }
-    }
 }
 
 function Format-RaidViewCount($number) {

@@ -5787,99 +5787,44 @@ function Show-TimerDialog([string]$acctName, [string]$kind) {
     }
 }
 
-# How to set up the raid bot (Raid Bot.bat), behind the faint ? on the Anime Pixel Legend page. The README has the same steps.
+# How to link this PC to the Pixel Prices bot (Raid Link.bat), behind the faint ? on the Anime Pixel Legend page. The README has the same steps.
 $script:RaidGuide = @(
-    @('Click Start bot, then make your bot in the chat that opens', 'Send /newbot, a name, and a username that ends in bot.'),
-    @('Click the token in the answer to copy it', 'The bot sees it by itself. Keep the token secret.'),
-    @('Press Start in your new bot, then send /raids', 'Leave its window open, and do not minimize the games.')
+    @('Click Start bot', 'It opens the Pixel Prices bot in Telegram.'),
+    @('Press Start in that chat', 'That links this PC. The bot''s owner can see your raids too.'),
+    @('Send /raids to see your raid rewards', 'Raid Link has to stay open. Do not minimize the games.')
 )
-$script:RaidBotProc = $null
+# Somebody's own bot (Raid Bot.bat) leaves its errors in this file.
 function Sync-RaidBotErrors {
-    $loggedErr = $false
     try {
         $errFile = Join-Path $PSScriptRoot 'raid-bot.error.log'
         if (Test-Path -LiteralPath $errFile) {
             $msg = "$(Get-Content -LiteralPath $errFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim()
             Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
-            if ($msg) { Write-Log "Raid bot error: $msg"; $loggedErr = $true }
+            if ($msg) { Write-Log "Raid bot error: $msg" }
         }
     } catch { }
-    if ($script:RaidBotProc -and $script:RaidBotProc.HasExited) {
-        $ec = 0
-        try { $ec = [int]$script:RaidBotProc.ExitCode } catch { }
-        $script:RaidBotProc = $null
-        if ($ec -ne 0 -and -not $loggedErr) { Write-Log "Raid bot stopped unexpectedly (exit code $ec)." }
-    }
 }
-# Raid Bot.bat does the setup the first time; once configured, start RaidBot.ps1 directly with -PauseOnError so errors stay visible and get logged.
-function Start-RaidBotWindow {
-    if ((Test-RaidBotRunning) -or ($script:RaidBotProc -and -not $script:RaidBotProc.HasExited)) {
-        Write-Log 'Raid bot is already running.'
-        Update-RaidBotUi
-        return
-    }
+# Raid Link.bat links this PC the first time, and only sends its raids after that. Its window says what is wrong when it cannot start.
+$script:RaidLinkOpened = [datetime]::MinValue
+function Start-RaidLinkWindow {
+    if (([datetime]::UtcNow - $script:RaidLinkOpened).TotalSeconds -lt 5) { return }   # its window is just opening
     try {
-        $errFile = Join-Path $PSScriptRoot 'raid-bot.error.log'
-        if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue }
-        if (Test-RaidBotConfigured) {
-            $scriptPath = Join-Path $PSScriptRoot 'RaidBot.ps1'
-            if (-not (Test-Path -LiteralPath $scriptPath)) {
-                Write-Log 'Raid bot: RaidBot.ps1 was not found.'
-                return
-            }
-            $script:RaidBotProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$scriptPath`"", '-PauseOnError') -WorkingDirectory $PSScriptRoot -PassThru
-        } else {
-            $script:RaidBotProc = Start-Process -FilePath (Join-Path $PSScriptRoot 'Raid Bot.bat') -WorkingDirectory $PSScriptRoot -PassThru
-        }
-        Write-Log 'Raid bot: opened its window.'
-    } catch {
-        $script:RaidBotProc = $null
-        Write-Log "Raid bot: could not open Raid Bot: $($_.Exception.Message)"
-    }
+        Start-Process -FilePath (Join-Path $PSScriptRoot 'Raid Link.bat') -WorkingDirectory $PSScriptRoot
+        $script:RaidLinkOpened = [datetime]::UtcNow
+        Write-Log 'Raid Link: opened its window.'
+    } catch { Write-Log "Raid Link: could not open Raid Link.bat: $($_.Exception.Message)" }
 }
-
-function Stop-RaidBotWindow {
-    $botScript = Join-Path $PSScriptRoot 'RaidBot.ps1'
-    $pattern = [regex]::Escape($botScript)
-    $stopped = 0
-    $batParents = @{}
+# Only asks it to stop: it still sends what was just won, so its window can take some seconds to close.
+function Stop-RaidLinkWindow {
     try {
-        $procs = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $pattern })
-        foreach ($p in $procs) {
-            $parentId = [int]$p.ParentProcessId
-            if ($parentId -gt 0) {
-                $par = Get-CimInstance Win32_Process -Filter "ProcessId=$parentId" -ErrorAction SilentlyContinue
-                if ($par -and $par.Name -ieq 'cmd.exe' -and $par.CommandLine -match 'Raid Bot\.bat') {
-                    $batParents[$parentId] = $true
-                }
-            }
-            $gp = Get-Process -Id ([int]$p.ProcessId) -ErrorAction SilentlyContinue
-            if ($gp) {
-                try { [void]$gp.CloseMainWindow() } catch { }
-                $deadline = (Get-Date).AddMilliseconds(400)
-                while (-not $gp.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 40; $gp.Refresh() }
-                if (-not $gp.HasExited) { try { Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue } catch { } }
-                $stopped++
-            }
-        }
-        foreach ($cmdPid in @($batParents.Keys)) {
-            try { Stop-Process -Id $cmdPid -Force -ErrorAction SilentlyContinue } catch { }
-        }
-    } catch {
-        Write-Log "Raid bot: could not stop it: $($_.Exception.Message)"
-    }
-    if ($stopped -gt 0) { Write-Log 'Raid bot: closed.' }
-    $script:RaidBotProc = $null
-    Update-RaidBotUi
-    Sync-RaidViewWatchState
-    Update-MacroSubTabDots
+        $stop = [Threading.EventWaitHandle]::OpenExisting("$(Get-RaidLinkMutexName)-stop")
+        try { [void]$stop.Set() } finally { $stop.Dispose() }
+        Write-Log 'Raid Link: closing.'
+    } catch { Write-Log 'Raid Link: could not stop it. Close its window instead.' }
 }
-
-function Toggle-RaidBotWindow {
-    if (Test-RaidBotRunning) { Stop-RaidBotWindow } else { Start-RaidBotWindow }
-    Update-RaidBotUi
-    Sync-RaidViewWatchState
-    Update-MacroSubTabDots
+function Switch-RaidLinkWindow {
+    if (Test-RaidLinkRunning) { Stop-RaidLinkWindow } else { Start-RaidLinkWindow }
+    Update-RaidLinkUi
 }
 function Show-RaidGuide {
     $wide = 420; $foot = 78 + 46 * $script:RaidGuide.Count + 6
@@ -5921,9 +5866,9 @@ function Show-RaidGuide {
     $close.Size = New-Object System.Drawing.Size(68, 30); $close.Location = New-Object System.Drawing.Point(($wide - 180), ($foot + 12))
     $close.BackColor = $script:C.Btn; $close.ForeColor = $script:C.Fg; $close.DialogResult = 'Cancel'
     $close.BorderColor = $script:C.Line; $close.HoverBorderColor = (RGB '#3a3e48'); $close.CornerRadius = 6
-    $botRunning = Test-RaidBotRunning
+    $linkRunning = Test-RaidLinkRunning
     $ok = New-Object SmoothTextButton
-    $ok.Text = if ($botRunning) { 'Stop bot' } else { 'Start bot' }; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
+    $ok.Text = if ($linkRunning) { 'Stop bot' } else { 'Start bot' }; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
     $ok.Size = New-Object System.Drawing.Size(84, 30); $ok.Location = New-Object System.Drawing.Point(($wide - 104), ($foot + 12))
     $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::Black; $ok.CornerRadius = 6; $ok.DialogResult = 'OK'
     $f.Controls.AddRange(@($x, $divFoot, $close, $ok))
@@ -5944,7 +5889,7 @@ function Show-RaidGuide {
     $start = $false
     try { $shade.Show($script:form); $start = $f.ShowDialog($shade) -eq 'OK' }
     finally { $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate() }
-    if ($start) { if ($botRunning) { Stop-RaidBotWindow } else { Start-RaidBotWindow } }
+    if ($start) { if ($linkRunning) { Stop-RaidLinkWindow } else { Start-RaidLinkWindow } }
 }
 
 function Invoke-EditMacroTimer([string]$acctName, [string]$kind) {
@@ -6225,7 +6170,7 @@ function Update-Tick {
         Update-AfkSchedule $procs
     }
     Update-RaidViewTick
-    Update-RaidBotUi
+    Update-RaidLinkUi
     if (-not $script:IsPreview) { Update-AutoUpdate $PSScriptRoot }
 }
 
@@ -6479,22 +6424,22 @@ function Update-PauseUi {
     $script:Tips.SetToolTip($b, $tip)
 }
 
-$script:RaidBotUiSig = ''
-function Update-RaidBotUi {
+$script:RaidLinkUiSig = ''
+function Update-RaidLinkUi {
     if (-not $script:IsSnapshot) { Sync-RaidBotErrors }
-    $b = $script:btnRaidBot
+    $b = $script:btnRaidLink
     if (-not $b -or $b.IsDisposed) { return }
-    $configured = if ($script:IsSnapshot) { $true } else { Test-RaidBotConfigured }
-    $running = if ($script:IsSnapshot) { $true } else { Test-RaidBotRunning }
-    $show = [bool]($configured -or $running)
+    $ready = if ($script:IsSnapshot) { $true } else { Test-RaidLinkReady }
+    $running = if ($script:IsSnapshot) { $true } else { Test-RaidLinkRunning }
+    $show = [bool]($ready -or $running)
     $sig = "$show|$running"
-    if ($sig -eq $script:RaidBotUiSig) { return }
-    $script:RaidBotUiSig = $sig
+    if ($sig -eq $script:RaidLinkUiSig) { return }
+    $script:RaidLinkUiSig = $sig
     $b.Visible = $show
     if ($show) {
         $b.DotMode = if ($running) { 1 } else { 0 }
         $b.Text = ''
-        $tip = if ($running) { 'Stop Raid bot' } else { 'Start Raid bot' }
+        $tip = if ($running) { 'Raids go to Telegram. Click to stop (Raid Link)' } else { 'Send raids to Telegram (Raid Link)' }
         $b.AccessibleName = $tip
         $b.FitWidth(); $b.Invalidate()
         $script:Tips.SetToolTip($b, $tip)
@@ -6928,20 +6873,20 @@ function Build-Form {
     $btnCls.Add_Click({ $script:form.Close() })
     $form.Add_Resize({ if ($script:btnMax) { $script:btnMax.IsMaximized = ($script:form.WindowState -eq 'Maximized'); $script:btnMax.Invalidate() } })
     $form.Add_SizeChanged({ if ($script:btnMax) { $script:btnMax.IsMaximized = ($script:form.WindowState -eq 'Maximized'); $script:btnMax.Invalidate() } })
-    $script:btnRaidBot = New-GhostBtn '' 'telegram'
-    $script:btnRaidBot.IconSize = 13
-    $script:btnRaidBot.TabStop = $false
-    $script:btnRaidBot.Margin = New-Object System.Windows.Forms.Padding(0, 5, 4, 0)
-    $script:btnRaidBot.Visible = $false
-    $script:btnRaidBot.Add_Click({ Toggle-RaidBotWindow })
-    Update-RaidBotUi
+    $script:btnRaidLink = New-GhostBtn '' 'telegram'
+    $script:btnRaidLink.IconSize = 13
+    $script:btnRaidLink.TabStop = $false
+    $script:btnRaidLink.Margin = New-Object System.Windows.Forms.Padding(0, 5, 4, 0)
+    $script:btnRaidLink.Visible = $false
+    $script:btnRaidLink.Add_Click({ Switch-RaidLinkWindow })
+    Update-RaidLinkUi
     $script:btnPauseMacros = New-GhostBtn '' 'pause'
     $script:btnPauseMacros.IconSize = 12
     $script:btnPauseMacros.TabStop = $false
     $script:btnPauseMacros.Margin = New-Object System.Windows.Forms.Padding(0, 5, 6, 0)
     $script:btnPauseMacros.Add_Click({ Set-MacrosPaused (-not $script:Cfg.MacrosPaused) })
     Update-PauseUi
-    $titleRight.Controls.AddRange(@($script:btnInstallUpdate, $script:btnRaidBot, $script:btnPauseMacros, $btnMin, $script:btnMax, $btnCls))
+    $titleRight.Controls.AddRange(@($script:btnInstallUpdate, $script:btnRaidLink, $script:btnPauseMacros, $btnMin, $script:btnMax, $btnCls))
     $titleBar.Controls.Add($titleLeft); $titleBar.Controls.Add($titleRight)
     $form.Controls.Add($titleBar)
 
@@ -7579,7 +7524,7 @@ function Build-Form {
     $form.Add_Shown({
         Layout-SidebarControls
         Update-MacroActiveUi
-        Update-RaidBotUi
+        Update-RaidLinkUi
         Initialize-RaidView
         Update-MacroSubTabDots
         Set-ActivePage 'accounts'

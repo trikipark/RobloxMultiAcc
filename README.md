@@ -14,7 +14,7 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - **Auto Boss Rush (1h)** checks each selected account separately and starts a ready rush with AutoHotkey v2.
 - **Pixelmas** (limited event) has its own tab on the **Anime Pixel Legend** page and solos the Krampus raid on Blizzard for the accounts you choose.
 - **Raid Rewards** tab on the **Anime Pixel Legend** page tracks what your accounts won in raids right inside the manager (with `Last hour` / `Last 24h` / `Last 7d`, account filter, and **Kept** / **Kept log** views).
-- **Raid rewards on Telegram**: an optional bot of your own that shows what your accounts won in raids.
+- **Raid rewards on Telegram**: optional. Links your PC to the Pixel Prices bot, which shows what your accounts won in raids.
 - **Auto Feed** keeps each account on the food you choose, topping it up or replacing a different one.
 - **Max FPS** gives each account its own frame rate cap.
 - **Mute** starts the accounts you choose with Roblox's volume at 0.
@@ -127,27 +127,31 @@ Open **Anime Pixel Legend > Raid Rewards** to track drops directly inside Multi 
 
 ## Raid rewards on Telegram
 
-A small Telegram bot of your own that shows what your accounts won in raids, so you can check from your phone. It is optional and runs in its own window next to the manager.
+Shows on your phone what your accounts won in raids, in the Telegram bot [@myPixelPricesBot](https://t.me/myPixelPricesBot). It is optional, you do not make a bot yourself, and it runs in its own window (Raid Link) next to the manager.
 
-1. Double-click `Raid Bot.bat`, or click the faint **?** next to **Active** on the **Anime Pixel Legend** page and then **Start bot**. Telegram opens a chat with BotFather: send `/newbot`, a name, and a username that ends in `bot`.
-2. Click the token in BotFather's answer to copy it. The bot sees it by itself, so there is nothing to paste. Keep the token secret: whoever has it controls the bot.
-3. Your new bot opens. Press **Start**, then send `/raids`. From then on the bot only answers you.
+1. Click the faint **?** next to **Active** on the **Anime Pixel Legend** page and then **Start bot**, or double-click `Raid Link.bat`.
+2. Telegram opens the bot. Press **Start**. That links your PC to your Telegram account.
+3. Send `/raids`.
 
-You only do this once. After that, a Telegram **Raid bot** icon appears in the title bar to the left of the Pause/Resume icon (with a green dot while running) so you can open or close the bot in one click (`Raid Bot.bat` and **Start bot** also still work).
+You only link once. After that, a Telegram icon appears in the title bar to the left of the Pause/Resume icon, with a green dot while Raid Link runs. Click it to start or stop Raid Link.
 
-- While it waits for the token, the bot looks at what you copy, and only for a token. After that it does not look at the clipboard any more.
-- No Telegram on the PC? Log in on [web.telegram.org](https://web.telegram.org) and open [@BotFather](https://t.me/BotFather) there.
-- To press Start on your phone, open your bot there and send it the 8 digits from the Raid Bot window.
+- No Telegram on the PC? Open the bot on your phone and send it `/link` and the code from the Raid Link window.
+- **PCs** in the bot shows your linked PCs and removes them.
+- The bot takes 10 linked PCs in all.
+
+What gets sent: your PC's name, the names of your accounts in the manager, what the raids gave, and small pictures of the rewards. No passwords, cookies or browser data. It goes through an online mailbox to the PC of the bot's owner, where it is saved for eight days. Other users do not see your raids, but the bot's owner can.
 
 What it does:
 
 - `/raids` shows raids won, gems, scrolls, and what was kept and salvaged, for the last hour, 24 hours or 7 days, for all accounts or one.
 - **Kept items** lists every item that was not salvaged, with its grade and stats.
-- The bot sends a message when an item rarer than Mythic drops, or a Mythic of grade S. The **Alerts** button changes that to every Mythic, or off.
-- It counts from the moment you start it, only while its window is open, and keeps eight days.
+- The bot sends a message when an item rarer than Mythic drops, or a Mythic of grade S. The **Messages** button changes that to every Mythic, or off.
+- It counts from the moment you start it, only while the Raid Link window is open, and keeps eight days. Raids are sent about every 30 seconds. Without internet they wait on your PC.
+- It counts on its own: it does not need **Track raids** on the **Raid Rewards** tab, and does not change what that tab shows.
 - It only looks at the game windows and never clicks. Windows may be covered by others, but **not minimized**.
 - Account names come from the manager, so launch the games from there. Any other game shows as "Game without an account".
-- Each person needs their own bot. Two PCs cannot use the same token at the same time.
+
+Rather have a bot that only you can see? `Raid Bot.bat` sets one up with a token from [@BotFather](https://t.me/BotFather), and its window says what to do. While it waits for the token, it looks at what you copy, and only for a token.
 
 ## Auto Feed
 
@@ -204,6 +208,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdate.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Frozen.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidRewards.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidView.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidLink.ps1
 ```
 
 The scheduler test simulates four clients across three hourly cycles, including restarts and retries. The raid test requires AutoHotkey v2 and builds synthetic frames from the bundled label samples. It checks all three tabs, Normal through Nightmare to Abyss, the Auto Raid guard and the two Leave Raid clicks. It cannot check actual game rendering or timing. The Pixelmas test plays through a pretend event menu at three window sizes, with ignored clicks and an unknown difficulty.
@@ -223,7 +228,9 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
 
-`config.raidbot.json` (git-ignored) belongs to the raid bot: `Token`, `Admin` (your Telegram account, linked by the Start button) and `RaidAlerts` (`best`, `mythic` or `off`).
+`raid-link.json` says which bot **Start bot** links to. The folder `raid-link` (git-ignored) has what Raid Link saves: the key of your PC, and raids that wait to be sent. Keep the key secret.
+
+`config.raidbot.json` (git-ignored) belongs to a raid bot of your own: `Token`, `Admin` (your Telegram account, linked by the Start button) and `RaidAlerts` (`best`, `mythic` or `off`).
 
 To let a second copy of the manager use the same settings, put a `config.path.json` (git-ignored) next to its script: `{"Path": "C:/path/to/config.json"}`. Write `/` or `\\` in the path, not a single `\`. A relative path starts at the script's folder. If the file cannot be used, the log says so.
 
