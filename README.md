@@ -133,7 +133,7 @@ What it does:
 
 - `/raids` shows raids won, gems, scrolls, and what was kept and salvaged, for the last hour, 24 hours or 7 days, for all accounts or one.
 - **Kept items** lists every item that was not salvaged, with its grade and stats.
-- The bot sends a message when an item rarer than Mythic drops, or a Mythic of grade S. The **Messages** button changes that to every Mythic, or off.
+- The bot sends a message when an item rarer than Mythic drops, or a Mythic of grade S. The **Alerts** button changes that to every Mythic, or off.
 - It counts from the moment you start it, only while its window is open, and keeps eight days.
 - It only looks at the game windows and never clicks. Windows may be covered by others, but **not minimized**.
 - Account names come from the manager, so launch the games from there. Any other game shows as "Game without an account".
