@@ -436,6 +436,7 @@ function Start-RaidBot {
     } finally {
         if ($script:RaidReady -and [RaidWatch]::Running) { try { [RaidWatch]::Stop() } catch { } }
         if ($awareMutex) { $awareMutex.Dispose() }
+        try { $script:Lock.ReleaseMutex() } catch { }; $script:Lock.Dispose()   # an error window that stays open is not a running bot
     }
 }
 
