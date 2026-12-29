@@ -4,7 +4,7 @@
 param(
     [string]$ConfigPath = "$PSScriptRoot\config.raidbot.json",
     [string]$ApiBase = 'https://api.telegram.org',
-    [int]$PollSeconds = 50,
+    [int]$PollSeconds = 25,
     [switch]$PauseOnError
 )
 
@@ -16,8 +16,8 @@ $script:PrivateText = 'This bot only answers its owner.'
 $script:LinkText = 'Almost done. Send me the 8 digits from the Raid Bot window on your PC.'
 
 # ---- small helpers that RaidRewards.ps1 uses too
-function New-Reply([string]$text, $buttons = $null, $picture = $null, [string]$caption = '') {
-    return [pscustomobject]@{ Text = $text; Buttons = $buttons; Picture = $picture; Caption = $caption }
+function New-Reply([string]$text, $buttons = $null, $picture = $null, [string]$caption = '', [bool]$buttonsOnly = $false) {
+    return [pscustomobject]@{ Text = $text; Buttons = $buttons; Picture = $picture; Caption = $caption; ButtonsOnly = $buttonsOnly }
 }
 function Get-Sum([byte[]]$bytes) {
     $sha = [Security.Cryptography.SHA1]::Create()
@@ -156,8 +156,43 @@ function Get-BotReply([string]$text, [datetime]$nowUtc, [string]$chat = '') {
 # The reply to a tapped button, or $null when it is not the admin or the button is unknown.
 function Get-TapReply([string]$data, [datetime]$nowUtc, [string]$chat = '') { if (Test-Admin $chat) { return Get-RaidTap $data $nowUtc } else { return $null } }
 
-# ---- Telegram. The bot asks for new messages at the same time as it sends (Poll), and confirms a tap right when it comes in.
-$script:Offset = 0; $script:Poll = $null; $script:Problem = $null; $script:Waiting = New-Object Collections.ArrayList
+# ---- Telegram. The bot asks for new messages at the same time as it sends (Poll), and lets the visible reply take the warm socket first.
+$script:Offset = 0; $script:Poll = $null; $script:Polling = $false; $script:Problem = $null; $script:Waiting = New-Object Collections.ArrayList
+$script:Background = New-Object Collections.ArrayList; $script:PendingTaps = @{}; $script:PendingTap = $null
+$script:PhotoIds = [ordered]@{}; $script:MessageCards = [ordered]@{}
+function Clear-BackgroundCalls {
+    for ($i = $script:Background.Count - 1; $i -ge 0; $i--) {
+        $task = $script:Background[$i]
+        if (!$task.IsCompleted) { continue }
+        $script:Background.RemoveAt($i)
+        try { if ($task.Status -eq 'RanToCompletion' -and $task.Result) { $task.Result.Dispose() } } catch { }
+    }
+}
+function Start-BackgroundCall([string]$method, [hashtable]$body) {
+    $task = Start-Call $method $body
+    if ($task -is [Threading.Tasks.Task]) { [void]$script:Background.Add($task) }
+}
+function Flush-PendingTap {
+    if (!$script:PendingTap) { return }
+    $tap = $script:PendingTap; $script:PendingTap = $null
+    [void](Confirm-Tap $tap)
+}
+function Save-CacheEntry($map, [string]$key, [string]$value, [int]$limit) {
+    if ($map.Contains($key)) { $map.Remove($key) }
+    $map[$key] = $value
+    while ($map.Count -gt $limit) { $map.RemoveAt(0) }
+}
+function Save-PhotoCache([string]$hash, [string]$chatId, [string]$caption, $sent) {
+    if (!$sent -or !$sent.Ok -or !$sent.Result) { return }
+    if ($sent.Result.photo) {
+        $photos = @($sent.Result.photo)
+        $fid = "$($photos[-1].file_id)"
+        if ($fid) { Save-CacheEntry $script:PhotoIds $hash $fid 64 }
+    }
+    if ($sent.Result.message_id) {
+        Save-CacheEntry $script:MessageCards "$chatId`:$($sent.Result.message_id)" "$hash|$caption" 100
+    }
+}
 function Start-Call([string]$method, [hashtable]$body, [byte[]]$picture = $null) {
     if ($picture) {
         $content = New-Object System.Net.Http.MultipartFormDataContent
@@ -177,45 +212,56 @@ function Start-Call([string]$method, [hashtable]$body, [byte[]]$picture = $null)
 }
 # How a finished call went. Code 0 means that Telegram could not be reached.
 function Read-Call($task) {
+    $response = $null
     try {
         $response = $task.GetAwaiter().GetResult()
         $reply = [Text.Encoding]::UTF8.GetString($response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()) | ConvertFrom-Json
         return [pscustomobject]@{ Ok = [bool]$reply.ok; Code = [int]$response.StatusCode; Result = $reply.result; Wait = [int]$reply.parameters.retry_after; Error = [string]$reply.description }
     } catch {
         return [pscustomobject]@{ Ok = $false; Code = 0; Result = $null; Wait = 0; Error = $_.Exception.GetBaseException().Message }
+    } finally {
+        if ($response) { try { $response.Dispose() } catch { } }
     }
 }
 # Waits until $task is done or the time is over, and takes in new messages meanwhile. Without a task it also ends when Telegram answers.
 function Wait-Telegram($task, [int]$milliseconds = [int]::MaxValue) {
+    Clear-BackgroundCalls
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (!($task -and $task.IsCompleted) -and $clock.ElapsedMilliseconds -lt $milliseconds) {
         $tasks = [Threading.Tasks.Task[]]@(@($task, $script:Poll) | Where-Object { $_ })
         $left = [int][Math]::Min(1000, [Math]::Max(1, $milliseconds - $clock.ElapsedMilliseconds))
         if ($tasks.Count) { [void][Threading.Tasks.Task]::WaitAny($tasks, $left) } else { Start-Sleep -Milliseconds $left }
-        if ((Receive-Updates) -and !$task) { return }
+        if ((Receive-Updates ([bool]$task)) -and !$task) { return }
     }
 }
-function Invoke-Telegram([string]$method, [hashtable]$body, [byte[]]$picture = $null) {
+function Invoke-Telegram([string]$method, [hashtable]$body, [byte[]]$picture = $null, [scriptblock]$afterStart = $null) {
     $task = Start-Call $method $body $picture
+    Flush-PendingTap
+    if ($script:Polling -and !$script:Poll) { Start-Poll }
+    if ($afterStart) { & $afterStart }
     Wait-Telegram $task
     return Read-Call $task
 }
 function Start-Poll {
     $script:Poll = Start-Call 'getUpdates' @{ offset = $script:Offset; timeout = $PollSeconds; allowed_updates = @('message', 'callback_query') }
 }
-# Puts new messages and taps in the waiting line and asks for the next ones right away. A problem is left for the main loop.
-# True when Telegram has answered.
-function Receive-Updates {
+# Puts new messages and taps in the waiting line and asks for the next ones right away when busy or empty. When idle and updates arrive,
+# the visible reply grabs the warm socket first and Invoke-Telegram restarts the poll right after.
+function Receive-Updates([bool]$busy = $false) {
     if (!$script:Poll -or !$script:Poll.IsCompleted) { return $false }
     $answer = Read-Call $script:Poll; $script:Poll = $null
     if (!$answer.Ok) { $script:Problem = $answer; return $true }
     foreach ($update in @($answer.Result)) {
         if (!$update) { continue }
         $script:Offset = [long]$update.update_id + 1
-        if ($update.callback_query -and !(Confirm-Tap $update.callback_query)) { continue }
+        if ($update.callback_query) {
+            if (!(Test-Admin (Get-PrivateChat $update.callback_query.message))) { [void](Confirm-Tap $update.callback_query); continue }
+            if ($busy) { [void](Confirm-Tap $update.callback_query) }
+            else { $script:PendingTaps[[string]$update.callback_query.id] = $true }
+        }
         [void]$script:Waiting.Add($update)
     }
-    Start-Poll
+    if ($busy -or !$script:Waiting.Count) { Start-Poll }
     return $true
 }
 function Get-PrivateChat($message) { if ($message.chat.type -eq 'private') { return [string]$message.chat.id } else { return '' } }
@@ -224,7 +270,7 @@ function Get-PrivateChat($message) { if ($message.chat.type -eq 'private') { ret
 function Confirm-Tap($tap) {
     $body = @{ callback_query_id = $tap.id }
     if (!(Test-Admin (Get-PrivateChat $tap.message))) { $body.text = $script:PrivateText }
-    [void](Start-Call 'answerCallbackQuery' $body)
+    Start-BackgroundCall 'answerCallbackQuery' $body
     return !$body.text
 }
 # Somebody who taps on while an answer is on its way only wants to see the last one. A tap that changes a setting always counts,
@@ -253,8 +299,8 @@ function Send-Answer($update) {
 }
 
 # Tries once more when Telegram is busy or out of reach.
-function Send-Telegram([string]$method, [hashtable]$body, [byte[]]$picture = $null) {
-    $sent = Invoke-Telegram $method $body $picture
+function Send-Telegram([string]$method, [hashtable]$body, [byte[]]$picture = $null, [scriptblock]$afterStart = $null) {
+    $sent = Invoke-Telegram $method $body $picture $afterStart
     if (!$sent.Ok -and $sent.Code -in 0, 429) {
         if ($sent.Code) { Write-BotLog "Telegram is busy and asks to wait $($sent.Wait) s." }
         $until = [datetime]::UtcNow.AddSeconds([Math]::Min(60, [Math]::Max(2, $sent.Wait)))
@@ -267,16 +313,37 @@ function Send-Telegram([string]$method, [hashtable]$body, [byte[]]$picture = $nu
 function Send-Reply($chatId, $reply, $editId = $null) {
     $body = @{ chat_id = $chatId }
     if ($reply.Buttons) { $body.reply_markup = @{ inline_keyboard = $reply.Buttons } }
+    if ($editId -and $reply.ButtonsOnly) {
+        $sent = Send-Telegram 'editMessageReplyMarkup' ($body + @{ message_id = $editId })
+        if ($sent.Ok -or $sent.Error -match 'not modified') { return $sent }
+    }
     if ($reply.Picture) {
-        [void](Start-Call 'sendChatAction' @{ chat_id = $chatId; action = 'upload_photo' })   # shows "sending photo" meanwhile
-        if ($editId) {
-            $sent = Send-Telegram 'editMessageMedia' ($body + @{ message_id = $editId; media = @{ type = 'photo'; media = 'attach://photo'; caption = $reply.Caption } }) $reply.Picture
+        $hash = Get-Sum $reply.Picture; $cardSig = "$hash|$($reply.Caption)"; $msgKey = "$chatId`:$editId"
+        if ($editId -and $script:MessageCards[$msgKey] -ceq $cardSig) {
+            $sent = Send-Telegram 'editMessageReplyMarkup' ($body + @{ message_id = $editId })
             if ($sent.Ok -or $sent.Error -match 'not modified') { return $sent }
         }
-        $sent = Send-Telegram 'sendPhoto' ($body + @{ caption = $reply.Caption }) $reply.Picture
-        if ($sent.Ok) { return $sent }
+        $cachedId = $script:PhotoIds[$hash]
+        if ($cachedId) {
+            if ($editId) {
+                $sent = Send-Telegram 'editMessageMedia' ($body + @{ message_id = $editId; media = @{ type = 'photo'; media = $cachedId; caption = $reply.Caption } })
+                if ($sent.Ok -or $sent.Error -match 'not modified') { Save-PhotoCache $hash "$chatId" $reply.Caption $sent; return $sent }
+                $script:PhotoIds.Remove($hash)
+            } else {
+                $sent = Send-Telegram 'sendPhoto' ($body + @{ photo = $cachedId; caption = $reply.Caption })
+                if ($sent.Ok) { Save-PhotoCache $hash "$chatId" $reply.Caption $sent; return $sent }
+                $script:PhotoIds.Remove($hash)
+            }
+        }
+        $typing = { Start-BackgroundCall 'sendChatAction' @{ chat_id = $chatId; action = 'upload_photo' } }   # shows "sending photo" without taking the warm socket first
+        if ($editId) {
+            $sent = Send-Telegram 'editMessageMedia' ($body + @{ message_id = $editId; media = @{ type = 'photo'; media = 'attach://photo'; caption = $reply.Caption } }) $reply.Picture $typing
+            if ($sent.Ok -or $sent.Error -match 'not modified') { Save-PhotoCache $hash "$chatId" $reply.Caption $sent; return $sent }
+        }
+        $sent = Send-Telegram 'sendPhoto' ($body + @{ caption = $reply.Caption }) $reply.Picture $typing
+        if ($sent.Ok) { Save-PhotoCache $hash "$chatId" $reply.Caption $sent; return $sent }
         Write-BotLog "A picture could not be sent, sending text: $($sent.Error)"
-    } elseif ($editId) {
+    } elseif ($editId -and !$reply.ButtonsOnly) {
         $sent = Send-Telegram 'editMessageText' ($body + @{ message_id = $editId; text = $reply.Text })
         if ($sent.Ok -or $sent.Error -match 'not modified') { return $sent }   # a picture cannot turn into text
     }
@@ -308,10 +375,14 @@ function Start-RaidBot {
     Disable-WindowSelect
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     [Net.ServicePointManager]::Expect100Continue = $false   # it would ask before every call whether it may send: one more trip
+    [Net.ServicePointManager]::UseNagleAlgorithm = $false   # avoid 200ms+ TCP coalescing delays on small JSON and multipart writes
     [Net.ServicePointManager]::DefaultConnectionLimit = 8   # so a call that hangs does not hold up the others
+    try { [Net.ServicePointManager]::FindServicePoint([Uri]$ApiBase).SetTcpKeepAlive($true, 20000, 5000) } catch { }
     Add-Type -AssemblyName System.Net.Http
-    $script:Http = New-Object System.Net.Http.HttpClient
-    $script:Http.Timeout = [TimeSpan]::FromSeconds($PollSeconds + 20)
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.AutomaticDecompression = [Net.DecompressionMethods]::GZip -bor [Net.DecompressionMethods]::Deflate
+    $script:Http = New-Object System.Net.Http.HttpClient($handler)
+    $script:Http.Timeout = [TimeSpan]::FromSeconds($PollSeconds + 15)
     $online = $false; $isNew = $false
     $awareMutex = $null
     try {
@@ -319,11 +390,12 @@ function Start-RaidBot {
         if ($script:RaidReady) { $awareMutex = New-Object System.Threading.Mutex($false, ([RaidWatch]::BotAwareMutexName((Get-RaidFolder)))) }
         if (!$script:Token) { Request-Token; $isNew = $true }
         while ($true) {
+            Clear-BackgroundCalls
             if (!$online) {
                 $me = Invoke-Telegram 'getMe' @{}
                 if ($me.Ok) {
                     Clear-BotError
-                    $online = $true; $script:BotLink = "https://t.me/$($me.Result.username)"
+                    $online = $true; $script:Polling = $true; $script:BotLink = "https://t.me/$($me.Result.username)"
                     Write-BotLog "Online as @$($me.Result.username). Close this window to stop."
                     if ($script:Admin -match '^\d+$') {
                         Set-AdminMenu
@@ -337,7 +409,7 @@ function Start-RaidBot {
                     if ($script:RaidReady -and [RaidWatch]::Running) { [RaidWatch]::Stop() }
                     Write-BotLog 'Telegram does not know the saved token any more, so I need a new one.'
                     Request-Token
-                    $online = $false; $isNew = $true; $script:Poll = $null; $script:Offset = 0; $script:Waiting.Clear()   # it can be another bot
+                    $online = $false; $script:Polling = $false; $isNew = $true; $script:Poll = $null; $script:Offset = 0; $script:Waiting.Clear(); $script:PendingTaps.Clear(); $script:PendingTap = $null; $script:PhotoIds.Clear(); $script:MessageCards.Clear()   # it can be another bot
                     continue
                 }
                 if ($answer.Code -eq 409) { Write-BotError 'This bot is already running somewhere else. Close the other one first.'; return 4 }
@@ -351,7 +423,13 @@ function Start-RaidBot {
             if (!$script:Waiting.Count) { Wait-Telegram $null 5000 }
             for ($left = $script:Waiting.Count; $left -gt 0 -and $script:Waiting.Count; $left--) {
                 $update = $script:Waiting[0]; $script:Waiting.RemoveAt(0)
-                if (!(Test-Outdated $update)) { Send-Answer $update }
+                $tap = $update.callback_query
+                $needsConfirm = [bool]($tap -and $script:PendingTaps.ContainsKey([string]$tap.id))
+                if ($needsConfirm) { $script:PendingTaps.Remove([string]$tap.id) }
+                if (Test-Outdated $update) { if ($needsConfirm) { [void](Confirm-Tap $tap) }; continue }
+                if ($needsConfirm) { $script:PendingTap = $tap }
+                Send-Answer $update
+                Flush-PendingTap
             }
             Send-RaidNews ([datetime]::UtcNow)
         }
