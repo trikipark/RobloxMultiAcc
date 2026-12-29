@@ -22,6 +22,11 @@ function Get-Sum([byte[]]$bytes) {
     $sha = [Security.Cryptography.SHA1]::Create()
     try { return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
 }
+function Get-RaidBotMutexName([string]$folder) {
+    $norm = [IO.Path]::GetFullPath($folder).TrimEnd('\', '/').ToLowerInvariant()
+    $hash = (Get-Sum ([Text.Encoding]::UTF8.GetBytes($norm))).Substring(0, 16)
+    return "Local\MultiRoblox-RaidBotWatch-$hash"
+}
 # One row to turn pages. It goes around, so its three buttons are always there and stay where they are.
 function Get-PageButtons([string]$data, [int]$page, [int]$pages) {
     return @(@{ text = [string][char]0x2039; callback_data = "$($data):$(if ($page -gt 1) { $page - 1 } else { $pages })" }
@@ -295,40 +300,46 @@ function Start-RaidBot {
     $script:Http.Timeout = [TimeSpan]::FromSeconds($PollSeconds + 20)
     $online = $false; $isNew = $false
     if (!$script:Token) { Request-Token; $isNew = $true }
-    while ($true) {
-        if (!$online) {
-            $me = Invoke-Telegram 'getMe' @{}
-            if ($me.Ok) {
-                $online = $true; $script:BotLink = "https://t.me/$($me.Result.username)"
-                Write-BotLog "Online as @$($me.Result.username). Close this window to stop."
-                if ($script:Admin -match '^\d+$') {
-                    Set-AdminMenu
-                    if ($isNew) { Write-BotLog 'Press Start in your new bot, or it cannot write to you.'; Open-Link $script:BotLink }
-                } else { $script:Admin = ''; New-AdminCode; Open-Link "$($script:BotLink)?start=$($script:AdminCode)" }
-            } else { $script:Problem = $me }
-        }
-        if ($script:Problem) {
-            $answer = $script:Problem; $script:Problem = $null
-            if ($answer.Code -in 401, 404) {
-                Write-BotLog 'Telegram does not know the saved token any more, so I need a new one.'
-                Request-Token
-                $online = $false; $isNew = $true; $script:Poll = $null; $script:Offset = 0; $script:Waiting.Clear()   # it can be another bot
-                continue
+    $botMutex = $null
+    try {
+        $botMutex = New-Object System.Threading.Mutex($false, (Get-RaidBotMutexName (Get-RaidFolder)))
+        while ($true) {
+            if (!$online) {
+                $me = Invoke-Telegram 'getMe' @{}
+                if ($me.Ok) {
+                    $online = $true; $script:BotLink = "https://t.me/$($me.Result.username)"
+                    Write-BotLog "Online as @$($me.Result.username). Close this window to stop."
+                    if ($script:Admin -match '^\d+$') {
+                        Set-AdminMenu
+                        if ($isNew) { Write-BotLog 'Press Start in your new bot, or it cannot write to you.'; Open-Link $script:BotLink }
+                    } else { $script:Admin = ''; New-AdminCode; Open-Link "$($script:BotLink)?start=$($script:AdminCode)" }
+                } else { $script:Problem = $me }
             }
-            if ($answer.Code -eq 409) { Write-BotLog 'This bot is already running somewhere else. Close the other one first.'; return 4 }
-            Write-BotLog "Telegram problem, trying again: $($answer.Error)"
-            if (!$script:Waiting.Count) { Start-Sleep -Seconds ([Math]::Max(5, $answer.Wait)) }
+            if ($script:Problem) {
+                $answer = $script:Problem; $script:Problem = $null
+                if ($answer.Code -in 401, 404) {
+                    Write-BotLog 'Telegram does not know the saved token any more, so I need a new one.'
+                    Request-Token
+                    $online = $false; $isNew = $true; $script:Poll = $null; $script:Offset = 0; $script:Waiting.Clear()   # it can be another bot
+                    continue
+                }
+                if ($answer.Code -eq 409) { Write-BotLog 'This bot is already running somewhere else. Close the other one first.'; return 4 }
+                Write-BotLog "Telegram problem, trying again: $($answer.Error)"
+                if (!$script:Waiting.Count) { Start-Sleep -Seconds ([Math]::Max(5, $answer.Wait)) }
+            }
+            # Raids are written down without internet too, but not before a refused token had its chance to end the bot
+            if ($script:RaidReady -and ![RaidWatch]::Running) { Start-RaidWatch }
+            if (!$online) { continue }
+            if (!$script:Poll) { Start-Poll }
+            if (!$script:Waiting.Count) { Wait-Telegram $null 5000 }
+            for ($left = $script:Waiting.Count; $left -gt 0 -and $script:Waiting.Count; $left--) {
+                $update = $script:Waiting[0]; $script:Waiting.RemoveAt(0)
+                if (!(Test-Outdated $update)) { Send-Answer $update }
+            }
+            Send-RaidNews ([datetime]::UtcNow)
         }
-        # Raids are written down without internet too, but not before a refused token had its chance to end the bot
-        if ($script:RaidReady -and ![RaidWatch]::Running) { Start-RaidWatch }
-        if (!$online) { continue }
-        if (!$script:Poll) { Start-Poll }
-        if (!$script:Waiting.Count) { Wait-Telegram $null 5000 }
-        for ($left = $script:Waiting.Count; $left -gt 0 -and $script:Waiting.Count; $left--) {
-            $update = $script:Waiting[0]; $script:Waiting.RemoveAt(0)
-            if (!(Test-Outdated $update)) { Send-Answer $update }
-        }
-        Send-RaidNews ([datetime]::UtcNow)
+    } finally {
+        if ($botMutex) { $botMutex.Dispose() }
     }
 }
 
