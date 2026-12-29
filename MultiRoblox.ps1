@@ -5793,22 +5793,47 @@ $script:RaidGuide = @(
     @('Click the token in the answer to copy it', 'The bot sees it by itself. Keep the token secret.'),
     @('Press Start in your new bot, then send /raids', 'Leave its window open, and do not minimize the games.')
 )
-# Raid Bot.bat does the setup the first time; once configured, start RaidBot.ps1 directly so closing it leaves no paused cmd window.
+$script:RaidBotProc = $null
+function Sync-RaidBotErrors {
+    $loggedErr = $false
+    try {
+        $errFile = Join-Path $PSScriptRoot 'raid-bot.error.log'
+        if (Test-Path -LiteralPath $errFile) {
+            $msg = "$(Get-Content -LiteralPath $errFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim()
+            Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+            if ($msg) { Write-Log "Raid bot error: $msg"; $loggedErr = $true }
+        }
+    } catch { }
+    if ($script:RaidBotProc -and $script:RaidBotProc.HasExited) {
+        $ec = 0
+        try { $ec = [int]$script:RaidBotProc.ExitCode } catch { }
+        $script:RaidBotProc = $null
+        if ($ec -ne 0 -and -not $loggedErr) { Write-Log "Raid bot stopped unexpectedly (exit code $ec)." }
+    }
+}
+# Raid Bot.bat does the setup the first time; once configured, start RaidBot.ps1 directly with -PauseOnError so errors stay visible and get logged.
 function Start-RaidBotWindow {
-    if (Test-RaidBotRunning) {
+    if ((Test-RaidBotRunning) -or ($script:RaidBotProc -and -not $script:RaidBotProc.HasExited)) {
         Write-Log 'Raid bot is already running.'
         Update-RaidBotUi
         return
     }
     try {
+        $errFile = Join-Path $PSScriptRoot 'raid-bot.error.log'
+        if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue }
         if (Test-RaidBotConfigured) {
             $scriptPath = Join-Path $PSScriptRoot 'RaidBot.ps1'
-            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$scriptPath`"") -WorkingDirectory $PSScriptRoot | Out-Null
+            if (-not (Test-Path -LiteralPath $scriptPath)) {
+                Write-Log 'Raid bot: RaidBot.ps1 was not found.'
+                return
+            }
+            $script:RaidBotProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$scriptPath`"", '-PauseOnError') -WorkingDirectory $PSScriptRoot -PassThru
         } else {
-            Start-Process -FilePath (Join-Path $PSScriptRoot 'Raid Bot.bat') -WorkingDirectory $PSScriptRoot | Out-Null
+            $script:RaidBotProc = Start-Process -FilePath (Join-Path $PSScriptRoot 'Raid Bot.bat') -WorkingDirectory $PSScriptRoot -PassThru
         }
         Write-Log 'Raid bot: opened its window.'
     } catch {
+        $script:RaidBotProc = $null
         Write-Log "Raid bot: could not open Raid Bot: $($_.Exception.Message)"
     }
 }
@@ -5844,6 +5869,7 @@ function Stop-RaidBotWindow {
         Write-Log "Raid bot: could not stop it: $($_.Exception.Message)"
     }
     if ($stopped -gt 0) { Write-Log 'Raid bot: closed.' }
+    $script:RaidBotProc = $null
     Update-RaidBotUi
     Sync-RaidViewWatchState
     Update-MacroSubTabDots
@@ -6455,6 +6481,7 @@ function Update-PauseUi {
 
 $script:RaidBotUiSig = ''
 function Update-RaidBotUi {
+    if (-not $script:IsSnapshot) { Sync-RaidBotErrors }
     $b = $script:btnRaidBot
     if (-not $b -or $b.IsDisposed) { return }
     $configured = if ($script:IsSnapshot) { $true } else { Test-RaidBotConfigured }

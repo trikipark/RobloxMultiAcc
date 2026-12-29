@@ -4,7 +4,8 @@
 param(
     [string]$ConfigPath = "$PSScriptRoot\config.raidbot.json",
     [string]$ApiBase = 'https://api.telegram.org',
-    [int]$PollSeconds = 50
+    [int]$PollSeconds = 50,
+    [switch]$PauseOnError
 )
 
 . "$PSScriptRoot\RaidCards.ps1"
@@ -22,10 +23,22 @@ function Get-Sum([byte[]]$bytes) {
     $sha = [Security.Cryptography.SHA1]::Create()
     try { return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
 }
-function Get-RaidBotMutexName([string]$folder) {
-    $norm = [IO.Path]::GetFullPath($folder).TrimEnd('\', '/').ToLowerInvariant()
-    $hash = (Get-Sum ([Text.Encoding]::UTF8.GetBytes($norm))).Substring(0, 16)
-    return "Local\MultiRoblox-RaidBotWatch-$hash"
+function Get-BotErrorFile {
+    return Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ConfigPath))) 'raid-bot.error.log'
+}
+function Clear-BotError {
+    try {
+        $ef = Get-BotErrorFile
+        if (Test-Path -LiteralPath $ef) { Remove-Item -LiteralPath $ef -Force -ErrorAction SilentlyContinue }
+    } catch { }
+}
+function Write-BotError([string]$message) {
+    if ($script:Token) { $message = $message.Replace($script:Token, '<token>') }
+    Write-BotLog $message
+    try {
+        $ef = Get-BotErrorFile
+        [IO.File]::WriteAllText($ef, ($message -replace '[\r\n]+', ' ').Trim(), (New-Object Text.UTF8Encoding $false))
+    } catch { }
 }
 # One row to turn pages. It goes around, so its three buttons are always there and stay where they are.
 function Get-PageButtons([string]$data, [int]$page, [int]$pages) {
@@ -285,10 +298,11 @@ function Start-RaidBot {
     # Two of them would take each other's messages
     $script:Lock = New-Object Threading.Mutex $false, "RaidBot-$(Get-Sum ([Text.Encoding]::UTF8.GetBytes($ConfigPath.ToLowerInvariant())))"
     $free = try { $script:Lock.WaitOne(0) } catch { $true }   # the last one was closed without letting go
-    if (!$free) { Write-BotLog 'The raid bot is already running in another window.'; return 5 }
+    if (!$free) { Write-BotError 'The raid bot is already running in another window.'; return 5 }
+    Clear-BotError
     if (Test-Path -LiteralPath $ConfigPath) {
         try { $saved = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json; $script:Token = Find-Token "$($saved.Token)"; $script:Admin = "$($saved.Admin)".Trim(); if ("$($saved.RaidAlerts)" -in 'best', 'mythic', 'off') { $script:RaidAlerts = "$($saved.RaidAlerts)" } }
-        catch { Write-BotLog "Could not read $ConfigPath. Delete that file and start me again to set the bot up from the beginning."; return 2 }
+        catch { Write-BotError "Could not read $ConfigPath. Delete that file and start me again to set the bot up from the beginning."; return 2 }
     }
 
     Disable-WindowSelect
@@ -299,14 +313,16 @@ function Start-RaidBot {
     $script:Http = New-Object System.Net.Http.HttpClient
     $script:Http.Timeout = [TimeSpan]::FromSeconds($PollSeconds + 20)
     $online = $false; $isNew = $false
-    if (!$script:Token) { Request-Token; $isNew = $true }
-    $botMutex = $null
+    $awareMutex = $null
     try {
-        $botMutex = New-Object System.Threading.Mutex($false, (Get-RaidBotMutexName (Get-RaidFolder)))
+        # Tells the manager this bot manages its own tracking mutex (so waiting for a token does not look like active watching).
+        if ($script:RaidReady) { $awareMutex = New-Object System.Threading.Mutex($false, ([RaidWatch]::BotAwareMutexName((Get-RaidFolder)))) }
+        if (!$script:Token) { Request-Token; $isNew = $true }
         while ($true) {
             if (!$online) {
                 $me = Invoke-Telegram 'getMe' @{}
                 if ($me.Ok) {
+                    Clear-BotError
                     $online = $true; $script:BotLink = "https://t.me/$($me.Result.username)"
                     Write-BotLog "Online as @$($me.Result.username). Close this window to stop."
                     if ($script:Admin -match '^\d+$') {
@@ -318,12 +334,13 @@ function Start-RaidBot {
             if ($script:Problem) {
                 $answer = $script:Problem; $script:Problem = $null
                 if ($answer.Code -in 401, 404) {
+                    if ($script:RaidReady -and [RaidWatch]::Running) { [RaidWatch]::Stop() }
                     Write-BotLog 'Telegram does not know the saved token any more, so I need a new one.'
                     Request-Token
                     $online = $false; $isNew = $true; $script:Poll = $null; $script:Offset = 0; $script:Waiting.Clear()   # it can be another bot
                     continue
                 }
-                if ($answer.Code -eq 409) { Write-BotLog 'This bot is already running somewhere else. Close the other one first.'; return 4 }
+                if ($answer.Code -eq 409) { Write-BotError 'This bot is already running somewhere else. Close the other one first.'; return 4 }
                 Write-BotLog "Telegram problem, trying again: $($answer.Error)"
                 if (!$script:Waiting.Count) { Start-Sleep -Seconds ([Math]::Max(5, $answer.Wait)) }
             }
@@ -339,8 +356,22 @@ function Start-RaidBot {
             Send-RaidNews ([datetime]::UtcNow)
         }
     } finally {
-        if ($botMutex) { $botMutex.Dispose() }
+        if ($script:RaidReady -and [RaidWatch]::Running) { try { [RaidWatch]::Stop() } catch { } }
+        if ($awareMutex) { $awareMutex.Dispose() }
     }
 }
 
-if ($MyInvocation.InvocationName -ne '.') { exit (Start-RaidBot) }
+if ($MyInvocation.InvocationName -ne '.') {
+    $exitCode = 1
+    try {
+        $exitCode = Start-RaidBot
+    } catch {
+        Write-BotError "Unexpected error: $_"
+        $exitCode = 1
+    }
+    if ($PauseOnError -and $exitCode -ne 0) {
+        Write-Host "`n  Press Enter to close this window..."
+        try { [void](Read-Host) } catch { }
+    }
+    exit $exitCode
+}

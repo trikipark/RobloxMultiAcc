@@ -100,6 +100,19 @@ try {
     Assert-Same 'a quiet hour' (Get-TapReply 'raid:h:0:0' $now.AddHours(5) '42').Text.Contains('No raid rewards in this time yet.') 'True'
     foreach ($row in $all.Buttons) { foreach ($b in $row) { if ([Text.Encoding]::UTF8.GetByteCount($b.callback_data) -gt 64) { throw 'Telegram allows 64 bytes in a button' } } }
 
+    # ---- config.path.json resolution
+    $linked = Join-Path $work 'linked'
+    [void](New-Item -ItemType Directory -Path $linked)
+    [IO.File]::WriteAllText((Join-Path $linked 'config.json'), '{}')
+    $linkFile = Join-Path $work 'config.path.json'
+    [IO.File]::WriteAllText($linkFile, '{"Path": "linked\\config.json"}')
+    Assert-Same 'config.path.json manager config' (Get-ManagerConfigPath) (Join-Path $linked 'config.json')
+    Assert-Same 'config.path.json raid folder' (Get-RaidFolder) $linked
+    [IO.File]::WriteAllText($linkFile, '{broken')
+    Assert-Same 'config.path.json broken json falls back' (Get-RaidFolder) $work
+    Remove-Item -LiteralPath $linkFile -Force
+    Assert-Same 'without config.path.json falls back' (Get-RaidFolder) $work
+
     # Nobody but the admin sees any of it
     Assert-Same 'a stranger' (Get-BotReply '/raids' $now '7').Text $script:PrivateText
     Assert-Same 'a stranger taps' (Get-TapReply 'raid' $now '7') ''

@@ -10,7 +10,21 @@ $script:RaidUnread = [datetime]::MinValue   # when the last message about an unr
 $script:RaidButton = @{ text = 'Raid rewards'; callback_data = 'raid' }
 $script:RaidSpans = [ordered]@{ h = @{ Text = 'Last hour'; Hours = 1 }; d = @{ Text = '24 hours'; Hours = 24 }; w = @{ Text = '7 days'; Hours = 168 } }
 
-function Get-RaidFolder { return Split-Path -Parent $ConfigPath }
+function Get-ManagerConfigPath {
+    $base = Split-Path -Parent ([IO.Path]::GetFullPath($ConfigPath))
+    $link = Join-Path $base 'config.path.json'
+    if (Test-Path -LiteralPath $link) {
+        try {
+            $lp = "$((Get-Content -LiteralPath $link -Raw -Encoding UTF8 | ConvertFrom-Json).Path)".Trim()
+            if ($lp) {
+                $target = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($lp)) { $lp } else { Join-Path $base $lp }))
+                if (Test-Path -LiteralPath (Split-Path -Parent $target)) { return $target }
+            }
+        } catch { }
+    }
+    return Join-Path $base 'config.json'
+}
+function Get-RaidFolder { return Split-Path -Parent (Get-ManagerConfigPath) }
 function Get-AccountKey([string]$name) { return (Get-Sum ([Text.Encoding]::UTF8.GetBytes($name))).Substring(0, 8) }
 function Format-Count($number) { return ([long]$number).ToString('N0', [Globalization.CultureInfo]::InvariantCulture) }
 function Format-Many($number, [string]$one) { return "$(Format-Count $number) $one$(if ($number -ne 1) { 's' })" }
@@ -19,14 +33,14 @@ function Format-Many($number, [string]$one) { return "$(Format-Count $number) $o
 function Start-RaidWatch {
     if (!$script:RaidReady) { Write-BotLog "Raid rewards do not work: $($script:RaidProblem)"; return }
     try {
-        [RaidLog]::Load((Join-Path (Get-RaidFolder) 'raid-rewards.txt'), [datetime]::UtcNow.AddDays(-[RaidLog]::Days))
+        [RaidLog]::LoadReadOnly((Join-Path (Get-RaidFolder) 'raid-rewards.txt'), [datetime]::UtcNow.AddDays(-[RaidLog]::Days))
         Update-RaidLinks
-        [RaidWatch]::Start((Get-RaidFolder))
+        [RaidWatch]::Start((Get-RaidFolder), $true)
         Write-BotLog 'Watching the open games for raid rewards.'
     } catch { Write-BotLog "Could not start watching for raid rewards: $_" }
 }
 function Update-RaidLinks {
-    $path = Join-Path (Get-RaidFolder) 'config.json'
+    $path = Get-ManagerConfigPath
     if (!(Test-FileChanged $path) -or !(Test-Path -LiteralPath $path)) { return }
     try {
         $links = @((Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json).ClientLinks.PSObject.Properties | Where-Object { $_.Value })

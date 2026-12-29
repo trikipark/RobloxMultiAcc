@@ -59,24 +59,49 @@ function Get-RaidViewSum([byte[]]$bytes) {
 }
 
 function Get-RaidBotMutexName([string]$folder) {
+    if ($script:RaidReady) { return [RaidWatch]::BotWatchMutexName($folder) }
     $norm = [IO.Path]::GetFullPath($folder).TrimEnd('\', '/').ToLowerInvariant()
     $hash = (Get-RaidViewSum ([Text.Encoding]::UTF8.GetBytes($norm))).Substring(0, 16)
     return "Local\MultiRoblox-RaidBotWatch-$hash"
 }
 
-function Test-RaidBotActive([string]$folder = '') {
-    if (-not $folder) { $folder = Get-RaidViewFolder }
+function Get-RaidBotAwareMutexName([string]$folder) {
+    if ($script:RaidReady) { return [RaidWatch]::BotAwareMutexName($folder) }
+    $norm = [IO.Path]::GetFullPath($folder).TrimEnd('\', '/').ToLowerInvariant()
+    $hash = (Get-RaidViewSum ([Text.Encoding]::UTF8.GetBytes($norm))).Substring(0, 16)
+    return "Local\MultiRoblox-RaidBotAware-$hash"
+}
+
+function Test-RaidMutexExists([string]$name) {
     $m = $null
     try {
-        $m = [Threading.Mutex]::OpenExisting((Get-RaidBotMutexName $folder))
+        $m = [Threading.Mutex]::OpenExisting($name)
         return $true
     } catch [Threading.WaitHandleCannotBeOpenedException] {
         return $false
+    } catch [UnauthorizedAccessException] {
+        return $true
     } catch {
         return $false
     } finally {
         if ($m) { $m.Dispose() }
     }
+}
+
+function Test-RaidBotActive([string]$folder = '') {
+    $explicit = [bool]$folder
+    if (-not $folder) { $folder = Get-RaidViewFolder }
+    $legacy = if ($explicit) { [string[]]@() } else { [string[]]@((Get-RaidBotConfigPath)) }
+    if ($script:RaidReady) {
+        return [RaidWatch]::BotActive($folder, $legacy)
+    }
+    if (Test-RaidMutexExists (Get-RaidBotMutexName $folder)) { return $true }
+    if (Test-RaidMutexExists (Get-RaidBotAwareMutexName $folder)) { return $false }
+    if (Test-RaidMutexExists (Get-RaidBotLockMutexName (Join-Path $folder 'config.raidbot.json'))) { return $true }
+    foreach ($cfg in $legacy) {
+        if ($cfg -and (Test-RaidMutexExists (Get-RaidBotLockMutexName $cfg))) { return $true }
+    }
+    return $false
 }
 
 function Get-RaidBotConfigPath([string]$root = '') {
@@ -309,12 +334,12 @@ function Get-RaidViewSnapshot([datetime]$nowUtc, [string]$span = 'd', [string]$a
 
     $notes = New-Object Collections.ArrayList
     $words = [Globalization.CultureInfo]::InvariantCulture
-    $first = [RaidLog]::Sum([datetime]::MinValue, '').First
+    $first = [RaidLog]::FirstAt
     $startedText = ''
     if ($sum.Raids -gt 0 -and $first -gt $since.AddMinutes(5)) {
         $startedText = "Counting started $($first.ToLocalTime().ToString('MMM d, HH:mm', $words))"
     }
-    if ($script:RaidReady -and [RaidWatch]::Running) {
+    if ($script:RaidReady -and [RaidWatch]::Watching) {
         if (-not [RaidWatch]::Open) {
             [void]$notes.Add([pscustomobject]@{ Text = 'No Roblox game is open right now.'; IsWarn = $true })
         }
@@ -352,13 +377,23 @@ function Sync-RaidLogFromDisk([bool]$force = $false) {
     if (-not $script:RaidReady) { return $false }
     $file = Get-RaidRewardsFilePath
     $stamp = Get-RaidLogStamp $file
-    if (-not $force -and $script:RaidViewState.Loaded -and $stamp -eq $script:RaidViewState.FileStamp) { return $false }
+    if (-not $force) {
+        if ([RaidWatch]::Watching) { return $false }
+        if ($script:RaidViewState.Loaded -and $stamp -eq $script:RaidViewState.FileStamp) { return $false }
+    }
     try {
-        [RaidLog]::Load($file, [datetime]::UtcNow.AddDays(-[RaidLog]::Days))
+        if ($force -or -not $script:RaidViewState.Loaded) {
+            [RaidLog]::LoadReadOnly($file, [datetime]::UtcNow.AddDays(-[RaidLog]::Days))
+            $script:RaidViewState.FileStamp = $stamp
+            $script:RaidViewState.Loaded = $true
+            $script:RaidViewState.Dirty = $true
+            return $true
+        }
+        $changed = [RaidLog]::SyncNew($file, [datetime]::UtcNow.AddDays(-[RaidLog]::Days))
         $script:RaidViewState.FileStamp = $stamp
         $script:RaidViewState.Loaded = $true
-        $script:RaidViewState.Dirty = $true
-        return $true
+        if ($changed) { $script:RaidViewState.Dirty = $true }
+        return [bool]$changed
     } catch {
         return $false
     }
@@ -398,7 +433,7 @@ function Get-RaidViewStatusInfo {
     $botOn = if ($script:IsSnapshot) { $false } else { Test-RaidBotActive }
     if ($script:IsSnapshot) { return [pscustomobject]@{ Text = 'Watching 2 games'; IsWarn = $false; IsOn = $true } }
     if ($botOn) { return [pscustomobject]@{ Text = 'Watching via Raid Bot'; IsWarn = $false; IsOn = $true } }
-    if ([RaidWatch]::Running) {
+    if ([RaidWatch]::Watching) {
         $trouble = @([RaidWatch]::Trouble())
         $open = [RaidWatch]::Open
         if ($trouble.Count -gt 0) {
@@ -407,6 +442,7 @@ function Get-RaidViewStatusInfo {
         $label = if ($open -eq 1) { 'Watching 1 game' } else { "Watching $open games" }
         return [pscustomobject]@{ Text = $label; IsWarn = $false; IsOn = ($open -gt 0) }
     }
+    if ([RaidWatch]::Running) { return [pscustomobject]@{ Text = 'Waiting for watch lock'; IsWarn = $false; IsOn = $true } }
     return [pscustomobject]@{ Text = 'Tracking off'; IsWarn = $false; IsOn = $false }
 }
 
@@ -419,7 +455,8 @@ function Sync-RaidViewWatchState {
         Sync-RaidWatchLinks
         if (-not [RaidWatch]::Running) {
             [void](Sync-RaidLogFromDisk $false)
-            [RaidWatch]::Start((Get-RaidViewFolder))
+            $legacy = [string[]]@((Get-RaidBotConfigPath))
+            [RaidWatch]::Start((Get-RaidViewFolder), $false, $legacy)
             if (Get-Command Write-Log -ErrorAction SilentlyContinue) { Write-Log 'Raid rewards: watching open games.' }
             $script:RaidViewState.Dirty = $true
         }
@@ -694,7 +731,7 @@ function Build-RaidRewardsPanel {
     $btnRefresh.TabStop = $false
     $btnRefresh.FitWidth()
     $btnRefresh.Add_Click({
-        if (-not $script:IsSnapshot -and $script:RaidReady -and -not [RaidWatch]::Running) {
+        if (-not $script:IsSnapshot -and $script:RaidReady -and -not [RaidWatch]::Watching) {
             [void](Sync-RaidLogFromDisk $true)
         }
         $script:RaidViewState.Dirty = $true

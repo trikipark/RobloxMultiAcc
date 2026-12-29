@@ -7,6 +7,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -22,7 +23,81 @@ public class RaidSummary {
 public static class RaidLog {
     static readonly List<RaidReward> All = new List<RaidReward>();
     static string path;
+    static long readPos;
+    static byte[] tailAnchor;
+    static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+    const int AnchorSize = 64;
     const string Clock = "yyyy-MM-ddTHH:mm:ssZ";
+
+    public static DateTime FirstAt { get { lock (All) return All.Count > 0 ? All[0].At : DateTime.MinValue; } }
+
+    static byte[] RollAnchor(byte[] prev, byte[] chunk, int count) {
+        if (count <= 0) return prev ?? new byte[0];
+        if (count >= AnchorSize) {
+            byte[] next = new byte[AnchorSize];
+            Buffer.BlockCopy(chunk, count - AnchorSize, next, 0, AnchorSize);
+            return next;
+        }
+        int keepPrev = prev == null ? 0 : Math.Min(prev.Length, AnchorSize - count);
+        byte[] combined = new byte[keepPrev + count];
+        if (keepPrev > 0) Buffer.BlockCopy(prev, prev.Length - keepPrev, combined, 0, keepPrev);
+        Buffer.BlockCopy(chunk, 0, combined, keepPrev, count);
+        return combined;
+    }
+    static bool AnchorMatches(FileStream fs) {
+        if (readPos == 0) return true;
+        if (tailAnchor == null || tailAnchor.Length == 0 || fs.Length < readPos || readPos < tailAnchor.Length) return false;
+        fs.Seek(readPos - tailAnchor.Length, SeekOrigin.Begin);
+        byte[] buf = new byte[tailAnchor.Length];
+        int got = 0;
+        while (got < buf.Length) {
+            int n = fs.Read(buf, got, buf.Length - got);
+            if (n <= 0) return false;
+            got += n;
+        }
+        for (int i = 0; i < buf.Length; i++) if (buf[i] != tailAnchor[i]) return false;
+        return true;
+    }
+    static int FindLastNewline(byte[] buf) {
+        for (int i = buf.Length - 1; i >= 0; i--) if (buf[i] == 0x0A) return i;
+        return -1;
+    }
+    static byte[] ReadSlice(FileStream fs, long offset) {
+        if (offset >= fs.Length) return new byte[0];
+        int len = (int)(fs.Length - offset);
+        byte[] buf = new byte[len];
+        fs.Seek(offset, SeekOrigin.Begin);
+        int got = 0;
+        while (got < len) {
+            int n = fs.Read(buf, got, len - got);
+            if (n <= 0) break;
+            got += n;
+        }
+        if (got == len) return buf;
+        byte[] trimmed = new byte[got];
+        Buffer.BlockCopy(buf, 0, trimmed, 0, got);
+        return trimmed;
+    }
+    static bool PruneMemory(DateTime since) {
+        int removed = All.RemoveAll(r => r.At < since);
+        return removed > 0;
+    }
+    static int ParseBufferIntoAll(byte[] buf, int usable, DateTime since, out bool skipped) {
+        skipped = false;
+        if (usable <= 0) return 0;
+        string text = Utf8NoBom.GetString(buf, 0, usable);
+        string[] lines = text.Split(new string[] { "\r\n", "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries);
+        int added = 0;
+        foreach (string rawLine in lines) {
+            string line = rawLine.Length > 0 && rawLine[0] == '\uFEFF' ? rawLine.Substring(1) : rawLine;
+            if (line.Length == 0) continue;
+            RaidReward r = Parse(line);
+            if (r == null || r.At < since) { skipped = true; continue; }
+            All.Add(r); added++;
+            if (r.Problem == "") RaidReader.Learn(r.Item);
+        }
+        return added;
+    }
 
     static string Clean(string text) { return Regex.Replace(text ?? "", @"[\t\r\n]+", " "); }
     public static string Write(RaidReward r) {
@@ -39,20 +114,93 @@ public static class RaidLog {
     // Reads the file and drops what is older than that from it. A broken line, like after a power cut, is skipped.
     public static void Load(string file, DateTime since) {
         lock (All) {
-            path = file; All.Clear(); bool old = false;
+            path = file; All.Clear(); readPos = 0; tailAnchor = null;
             if (!File.Exists(file)) return;
-            foreach (string line in File.ReadAllLines(file, Encoding.UTF8)) {
-                RaidReward r = Parse(line);
-                if (r == null || r.At < since) { old = true; continue; }
-                All.Add(r); if (r.Problem == "") RaidReader.Learn(r.Item);
+            byte[] buf;
+            using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                buf = ReadSlice(fs, 0);
             }
+            bool old;
+            ParseBufferIntoAll(buf, buf.Length, since, out old);
             if (old) Rewrite();
+            else { readPos = buf.Length; tailAnchor = RollAnchor(null, buf, buf.Length); }
+        }
+    }
+    // Strictly read-only load: never rewrites the file and never blocks a writer. Skips any incomplete trailing line without '\n'.
+    public static void LoadReadOnly(string file, DateTime since) {
+        lock (All) {
+            path = file; All.Clear(); readPos = 0; tailAnchor = null;
+            if (!File.Exists(file)) return;
+            byte[] buf;
+            using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                buf = ReadSlice(fs, 0);
+            }
+            int lastNl = FindLastNewline(buf);
+            int usable = lastNl >= 0 ? lastNl + 1 : 0;
+            bool ignored;
+            ParseBufferIntoAll(buf, usable, since, out ignored);
+            readPos = usable;
+            tailAnchor = RollAnchor(null, buf, usable);
+        }
+    }
+    // Strictly read-only incremental sync: reads only newly appended complete lines, or reloads if the file was rewritten/trimmed.
+    public static bool SyncNew(string file, DateTime since) {
+        lock (All) {
+            if (!string.Equals(path, file, StringComparison.OrdinalIgnoreCase)) {
+                LoadReadOnly(file, since);
+                return true;
+            }
+            if (!File.Exists(file)) {
+                bool had = All.Count > 0;
+                All.Clear(); readPos = 0; tailAnchor = null;
+                return had;
+            }
+            bool needReload = false;
+            byte[] buf = null;
+            using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                if (fs.Length < readPos || (readPos > 0 && !AnchorMatches(fs))) {
+                    needReload = true;
+                } else if (fs.Length > readPos) {
+                    buf = ReadSlice(fs, readPos);
+                }
+            }
+            if (needReload) {
+                LoadReadOnly(file, since);
+                return true;
+            }
+            if (buf == null) return PruneMemory(since);
+            int lastNl = FindLastNewline(buf);
+            if (lastNl < 0) return PruneMemory(since);
+            int usable = lastNl + 1;
+            bool ignored;
+            int added = ParseBufferIntoAll(buf, usable, since, out ignored);
+            readPos += usable;
+            tailAnchor = RollAnchor(tailAnchor, buf, usable);
+            bool pruned = PruneMemory(since);
+            return added > 0 || pruned;
         }
     }
     static void Rewrite() {
         var text = new StringBuilder(); foreach (RaidReward r in All) text.Append(Write(r)).Append("\r\n");
-        File.WriteAllText(path + ".tmp", text.ToString(), new UTF8Encoding(false));
-        if (File.Exists(path)) File.Replace(path + ".tmp", path, null); else File.Move(path + ".tmp", path);
+        byte[] bytes = Utf8NoBom.GetBytes(text.ToString());
+        string tmp = path + "." + Process.GetCurrentProcess().Id + ".tmp";
+        File.WriteAllBytes(tmp, bytes);
+        try {
+            for (int attempt = 0; ; attempt++) {
+                try {
+                    if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                    break;
+                } catch (Exception e) {
+                    if ((e is IOException || e is UnauthorizedAccessException) && attempt < 5) { Thread.Sleep(25); continue; }
+                    throw;
+                }
+            }
+            readPos = bytes.Length;
+            tailAnchor = RollAnchor(null, bytes, bytes.Length);
+        } catch {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
     }
     // Forgets what is older than eight days while the bot runs. It waits until six more hours have come together, because
     // that writes the whole file again. True when it did.
@@ -64,8 +212,43 @@ public static class RaidLog {
         }
     }
     public static void Add(RaidReward r) {
-        lock (All) { All.Add(r); if (path != null) File.AppendAllText(path, Write(r) + "\r\n", new UTF8Encoding(false)); }
+        lock (All) {
+            All.Add(r);
+            if (path != null) {
+                byte[] bytes = Utf8NoBom.GetBytes(Write(r) + "\r\n");
+                for (int attempt = 0; ; attempt++) {
+                    try {
+                        using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) {
+                            long before = fs.Seek(0, SeekOrigin.End);
+                            fs.Write(bytes, 0, bytes.Length);
+                            fs.Flush();
+                            if (before == readPos) {
+                                tailAnchor = RollAnchor(tailAnchor, bytes, bytes.Length);
+                                readPos = before + bytes.Length;
+                            }
+                        }
+                        break;
+                    } catch (Exception e) {
+                        if ((e is IOException || e is UnauthorizedAccessException) && attempt < 5) { Thread.Sleep(25); continue; }
+                        throw;
+                    }
+                }
+            }
+        }
         if (r.Problem == "") RaidReader.Learn(r.Item);
+    }
+    // True if the exact same drop for the same account was already logged within windowSeconds (prevents handoff duplicates).
+    public static bool HasRecentSame(RaidReward r, int windowSeconds) {
+        if (r == null) return false;
+        lock (All) {
+            for (int i = All.Count - 1; i >= 0; i--) {
+                RaidReward e = All[i];
+                double delta = (r.At - e.At).TotalSeconds;
+                if (i < All.Count - 50 && delta > windowSeconds) break;
+                if (Math.Abs(delta) <= windowSeconds && string.Equals(e.Account, r.Account, StringComparison.Ordinal) && e.Same == r.Same) return true;
+            }
+        }
+        return false;
     }
 
     static bool Fits(RaidReward r, DateTime since, string account) { return r.At >= since && (account == "" || r.Account == account); }
@@ -135,18 +318,61 @@ public static class RaidWatch {
     static readonly Queue<string> Notes = new Queue<string>();
     static readonly Dictionary<string, Game> Games = new Dictionary<string, Game>();
     static Dictionary<string, string> accounts = new Dictionary<string, string>();
-    static Thread thread; static volatile bool stop; static string folder;
+    static Thread thread; static volatile bool stop, preferBot, ownsWatchLock; static string folder; static string[] yieldConfigs;
     public static int Pause = 1000;
 
+    static string Sha1Hex(string text) {
+        using (var sha = SHA1.Create()) {
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "");
+        }
+    }
+    static string FolderHash(string where) {
+        string norm = Path.GetFullPath(where).TrimEnd('\\', '/').ToLowerInvariant();
+        return Sha1Hex(norm).Substring(0, 16);
+    }
+    public static string WatchMutexName(string where) { return "Local\\MultiRoblox-RaidWatch-" + FolderHash(where); }
+    public static string BotWatchMutexName(string where) { return "Local\\MultiRoblox-RaidBotWatch-" + FolderHash(where); }
+    public static string BotAwareMutexName(string where) { return "Local\\MultiRoblox-RaidBotAware-" + FolderHash(where); }
+    public static string OldBotLockName(string configPath) { return "RaidBot-" + Sha1Hex(configPath.ToLowerInvariant()); }
+    static bool MutexExists(string name) {
+        Mutex m = null;
+        try { m = Mutex.OpenExisting(name); return true; }
+        catch (WaitHandleCannotBeOpenedException) { return false; }
+        catch (UnauthorizedAccessException) { return true; }
+        catch { return false; }
+        finally { if (m != null) m.Dispose(); }
+    }
+    // True when a Raid Bot is actively watching this folder (or an older pre-update bot holds its lock mutex).
+    // A newer bot waiting for a token holds BotAwareMutexName without BotWatchMutexName, so it returns false.
+    public static bool BotActive(string where, string[] legacyBotConfigs) {
+        if (string.IsNullOrEmpty(where)) return false;
+        if (MutexExists(BotWatchMutexName(where))) return true;
+        if (MutexExists(BotAwareMutexName(where))) return false;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string defaultCfg = Path.Combine(where, "config.raidbot.json");
+        if (seen.Add(Path.GetFullPath(defaultCfg)) && MutexExists(OldBotLockName(defaultCfg))) return true;
+        if (legacyBotConfigs != null) {
+            foreach (string cfg in legacyBotConfigs) {
+                if (string.IsNullOrEmpty(cfg)) continue;
+                string full = Path.GetFullPath(cfg);
+                if (seen.Add(full) && MutexExists(OldBotLockName(full))) return true;
+            }
+        }
+        return false;
+    }
+
     public static bool Running { get { return thread != null && thread.IsAlive; } }
+    public static bool Watching { get { return Running && ownsWatchLock; } }
     // client/<process>/<start> -> account, the way the manager writes it in ClientLinks.
     public static void Link(string[] clients, string[] names) {
         var map = new Dictionary<string, string>(); for (int i = 0; i < clients.Length; i++) map[clients[i]] = names[i];
         lock (Gate) accounts = map;
     }
-    public static void Start(string where) {
+    public static void Start(string where) { Start(where, false, null); }
+    public static void Start(string where, bool isBot) { Start(where, isBot, null); }
+    public static void Start(string where, bool isBot, string[] legacyBotConfigs) {
         if (Running) return;
-        folder = where; stop = false;
+        folder = where; preferBot = isBot; yieldConfigs = legacyBotConfigs; ownsWatchLock = false; stop = false;
         thread = new Thread(Run) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "RaidWatch" }; thread.Start();
     }
     public static void Stop() { stop = true; if (thread != null) thread.Join(5000); }
@@ -164,15 +390,48 @@ public static class RaidWatch {
 
     static void Run() {
         string lastProblem = ""; DateTime trimmed = DateTime.MinValue;
-        while (!stop) {
-            var clock = Stopwatch.StartNew();
-            if ((DateTime.UtcNow - trimmed).TotalHours >= 1) {
-                trimmed = DateTime.UtcNow;
-                try { RaidLog.Trim(trimmed); } catch (Exception e) { Note("Could not clear the old raids: " + e.Message); }
+        string logPath = Path.Combine(folder, "raid-rewards.txt");
+        Mutex botWatch = null, watchLock = null; bool held = false;
+        try {
+            if (preferBot) botWatch = new Mutex(false, BotWatchMutexName(folder));
+            watchLock = new Mutex(false, WatchMutexName(folder));
+            while (!stop) {
+                var clock = Stopwatch.StartNew();
+                if (!preferBot && BotActive(folder, yieldConfigs)) {
+                    if (held) {
+                        try { watchLock.ReleaseMutex(); } catch { }
+                        held = false; ownsWatchLock = false;
+                        lock (Gate) Games.Clear();
+                    }
+                    while (!stop && clock.ElapsedMilliseconds < Pause) Thread.Sleep(50);
+                    continue;
+                }
+                if (!held) {
+                    try { held = watchLock.WaitOne(200); }
+                    catch (AbandonedMutexException) { held = true; }
+                    if (!held) {
+                        while (!stop && clock.ElapsedMilliseconds < Pause) Thread.Sleep(50);
+                        continue;
+                    }
+                    ownsWatchLock = true;
+                    trimmed = DateTime.MinValue;
+                    try { RaidLog.SyncNew(logPath, DateTime.UtcNow.AddDays(-RaidLog.Days)); } catch (Exception e) { Note("Could not read saved raids: " + e.Message); }
+                    lock (Gate) Games.Clear();
+                }
+                if ((DateTime.UtcNow - trimmed).TotalHours >= 1) {
+                    trimmed = DateTime.UtcNow;
+                    try { RaidLog.Trim(trimmed); } catch (Exception e) { Note("Could not clear the old raids: " + e.Message); }
+                }
+                try { Round(); lastProblem = ""; }
+                catch (Exception e) { if (e.Message != lastProblem) Note("Could not look at the games: " + e.Message); lastProblem = e.Message; }
+                while (!stop && clock.ElapsedMilliseconds < Pause) Thread.Sleep(50);
             }
-            try { Round(); lastProblem = ""; }
-            catch (Exception e) { if (e.Message != lastProblem) Note("Could not look at the games: " + e.Message); lastProblem = e.Message; }
-            while (!stop && clock.ElapsedMilliseconds < Pause) Thread.Sleep(50);
+        } finally {
+            ownsWatchLock = false;
+            if (held && watchLock != null) { try { watchLock.ReleaseMutex(); } catch { } }
+            if (watchLock != null) watchLock.Dispose();
+            if (botWatch != null) botWatch.Dispose();
+            lock (Gate) Games.Clear();
         }
     }
 
@@ -202,6 +461,7 @@ public static class RaidWatch {
     // f is the picture it was read from, or null when the popup is already gone.
     static void Save(RaidReward r, string account, RaidFrame f) {
         r.Account = account;
+        if (RaidLog.HasRecentSame(r, 12)) return;
         RaidLog.Add(r);
         byte[] popup = null;
         if (f != null) {
