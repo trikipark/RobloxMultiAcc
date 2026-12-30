@@ -4,6 +4,10 @@ $script:RaidChoices = @('Infinite', 'Arsenal Horror', 'Siege Golem', 'Owl Empres
 $script:RaidChecks = @{}
 $script:LastActivity = @{}   # account name -> UTC ticks of last macro/user activity (for 15m anti-AFK)
 $script:AfkRetryAt = @{}     # account name -> UTC ticks to retry anti-AFK after a transient skip
+$script:ElementalActive = @{} # account name -> $true (transient; always starts off on launch)
+$script:ElementalState = @{}  # account name -> @{ Wins; Retries; Status; Color; Stopped; Unconfirmed; CooldownUntil }
+$script:ElementalLimitChoices = @('Until out of keys', '5 wins', '10 wins', '25 wins', '50 wins', '100 wins', 'Custom...')
+$script:ElementalLimitValues  = @(0, 5, 10, 25, 50, 100)
 # Macros wait while an edit window is open, so they do not take the mouse and keyboard from you.
 # Two minutes at most: a forgotten window must not stop them for good.
 $script:EditHoldUntil = [datetime]::MinValue
@@ -94,6 +98,7 @@ function Restore-ClientLinks($saved, $clients) {
 }
 
 function Get-BossTarget($clients, $utc, $rush = $true, $feed = $false, $pixelmas = $false) {
+    if (Test-AnyElementalActive) { return $null }
     $raidTarget = $null
     $feedTarget = $null
     foreach ($client in ($clients | Sort-Object { Get-StartTime $_ })) {
@@ -352,7 +357,7 @@ function Update-BossSchedule($clients) {
     $rush = [bool]$script:chkBoss.Checked
     $feed = [bool]$script:chkFood.Checked
     $pixelmas = [bool]$script:chkPixelmas.Checked
-    if ($Snapshot -or $script:Cfg.MacrosPaused -or (Get-Date) -lt $script:EditHoldUntil -or (!$rush -and !$feed -and !$pixelmas) -or $script:Boss.Running -or $script:Boss.Recording) { return }
+    if ($Snapshot -or $script:Cfg.MacrosPaused -or (Test-AnyElementalActive) -or (Get-Date) -lt $script:EditHoldUntil -or (!$rush -and !$feed -and !$pixelmas) -or $script:Boss.Running -or $script:Boss.Recording) { return }
     if (!(Sync-BossLayout $clients (Get-Date))) { return }
     $target = Get-BossTarget $clients ([datetime]::UtcNow) $rush $feed $pixelmas
     if (!$target) { return }
@@ -440,7 +445,7 @@ function Update-AfkSchedule($clients) {
             }
         }
     }
-    if ($script:Cfg.MacrosPaused -or (Get-Date) -lt $script:EditHoldUntil) { return }   # after the check above, so your own clicks still count as activity
+    if ($script:Cfg.MacrosPaused -or (Test-AnyElementalActive) -or (Get-Date) -lt $script:EditHoldUntil) { return }   # after the check above, so your own clicks still count as activity
     $target = Get-AfkTarget $clients $utc
     if (!$target) { return }
     if (!(Test-Path $script:BossExe) -or !(Test-Path $script:BossWorker)) { return }
@@ -491,5 +496,334 @@ function Update-AfkSchedule($clients) {
         if ($cancel) { $cancel.Dispose() }
         $script:Boss.Running = $false
         Set-BossUi
+    }
+}
+
+# ---------------------------------------------------------------- Elemental Rush (Misc auto-retry)
+function Get-ElementalLimit($value) {
+    $n = 0
+    if ($null -ne $value -and [int]::TryParse([string]$value, [ref]$n) -and $n -ge 0 -and $n -le 9999) { return $n }
+    return 0
+}
+
+function Format-ElementalLimit([int]$limit) {
+    if ($limit -le 0) { return 'Until out of keys' }
+    if ($limit -eq 1) { return '1 win' }
+    return "$limit wins"
+}
+
+function Test-ElementalActive([string]$name) {
+    return [bool]($name -and $script:ElementalActive.ContainsKey($name) -and $script:ElementalActive[$name])
+}
+
+function Test-AnyElementalActive {
+    return $script:ElementalActive.Count -gt 0
+}
+
+function Get-ActiveElementalNames {
+    return @($script:ElementalActive.Keys | Sort-Object)
+}
+
+function Format-ElementalCounts([int]$wins, [int]$retries, [int]$limit) {
+    $parts = @()
+    if ($limit -gt 0) { $parts += "$wins/$limit wins" }
+    elseif ($wins -eq 1) { $parts += '1 win' }
+    else { $parts += "$wins wins" }
+    if ($retries -gt 0) {
+        $parts += $(if ($retries -eq 1) { '1 retry' } else { "$retries retries" })
+    }
+    return ($parts -join (' ' + [char]0x00B7 + ' '))
+}
+
+function Get-ElementalState([string]$name) {
+    if (-not $script:ElementalState.ContainsKey($name)) {
+        $script:ElementalState[$name] = @{
+            Wins = 0; Retries = 0; Status = 'Off'; Color = 'muted'
+            Stopped = $false; Unconfirmed = 0; CooldownUntil = [datetime]::MinValue
+        }
+    }
+    return $script:ElementalState[$name]
+}
+
+function Set-ElementalEnabled([string]$name, [bool]$on, [string]$reason = '') {
+    if (-not $name) { return }
+    $st = Get-ElementalState $name
+    if ($on) {
+        $st.Wins = 0
+        $st.Retries = 0
+        $st.Unconfirmed = 0
+        $st.Stopped = $false
+        $st.Status = 'Waiting for popup'
+        $st.Color = 'amber'
+        $st.CooldownUntil = [datetime]::MinValue
+        $script:ElementalActive[$name] = $true
+        # Yield any in-flight Boss Rush / raid / food / Pixelmas worker immediately.
+        if ($script:Boss -and $script:Boss.Running -and -not $script:Boss.Elemental) {
+            $script:Boss.Abort = $true
+        }
+    } else {
+        $script:ElementalActive.Remove($name) | Out-Null
+        if ($reason) {
+            $st.Status = $reason
+            $st.Color = 'muted'
+        } elseif (-not $st.Stopped) {
+            $st.Status = 'Off'
+            $st.Color = 'muted'
+        }
+        if ($script:Boss -and $script:Boss.Elemental -and $script:Boss.ElementalAccount -eq $name) {
+            $script:Boss.Abort = $true
+        }
+    }
+}
+
+function Stop-AllElemental([string]$reason = 'Stopped') {
+    foreach ($name in @(Get-ActiveElementalNames)) {
+        Set-ElementalEnabled $name $false $reason
+    }
+}
+
+# Pure decision helper: returns 'click' or 'stop' (without clicking INFINITE).
+function Resolve-ElementalDetection([string]$name, [string]$kind, $acct, [datetime]$utc) {
+    $st = Get-ElementalState $name
+    $limit = if ($acct) { Get-ElementalLimit $acct.ElementalLimit } else { 0 }
+    if ($kind -eq 'victory_nokeys') {
+        $st.Wins++
+        $script:ElementalActive.Remove($name) | Out-Null
+        $st.Stopped = $true
+        $cnt = Format-ElementalCounts $st.Wins $st.Retries $limit
+        $st.Status = "Out of keys ($cnt)"
+        $st.Color = 'amber'
+        Write-Log "Elemental Rush ($name): out of keys ($cnt). Stopped."
+        return 'stop'
+    }
+    if ($kind -eq 'victory' -and $limit -gt 0 -and ($st.Wins + 1) -ge $limit) {
+        $st.Wins++
+        $script:ElementalActive.Remove($name) | Out-Null
+        $st.Stopped = $true
+        $cnt = Format-ElementalCounts $st.Wins $st.Retries $limit
+        $st.Status = "Limit reached ($cnt)"
+        $st.Color = 'green'
+        Write-Log "Elemental Rush ($name): reached limit ($cnt). Stopped."
+        return 'stop'
+    }
+    return 'click'
+}
+
+# Exit codes are listed at the top of ElementalRush.ahk.
+function Set-ElementalResult([string]$name, [int]$code, $acct, [datetime]$utc) {
+    $st = Get-ElementalState $name
+    $limit = if ($acct) { Get-ElementalLimit $acct.ElementalLimit } else { 0 }
+    if ($code -in 60, 61, 63) { $script:LastActivity[$name] = $utc.Ticks }
+    switch ($code) {
+        60 {
+            $st.Wins++
+            $st.Unconfirmed = 0
+            $st.CooldownUntil = $utc.AddSeconds(3)
+            $cnt = Format-ElementalCounts $st.Wins $st.Retries $limit
+            $st.Status = "Watching $([char]0x00B7) $cnt"
+            $st.Color = 'green'
+            Write-Log "Elemental Rush ($name): clicked Try Again after Victory ($cnt)."
+        }
+        61 {
+            $st.Retries++
+            $st.Unconfirmed = 0
+            $st.CooldownUntil = $utc.AddSeconds(3)
+            $cnt = Format-ElementalCounts $st.Wins $st.Retries $limit
+            $st.Status = "Watching $([char]0x00B7) $cnt"
+            $st.Color = 'green'
+            Write-Log "Elemental Rush ($name): clicked Try Again after Defeated ($cnt)."
+        }
+        62 {
+            $st.Wins++
+            $script:ElementalActive.Remove($name) | Out-Null
+            $st.Stopped = $true
+            $cnt = Format-ElementalCounts $st.Wins $st.Retries $limit
+            $st.Status = "Out of keys ($cnt)"
+            $st.Color = 'amber'
+            Write-Log "Elemental Rush ($name): out of keys ($cnt). Stopped."
+        }
+        63 {
+            $st.Unconfirmed++
+            $st.CooldownUntil = $utc.AddSeconds(3)
+            if ($st.Unconfirmed -ge 3) {
+                $script:ElementalActive.Remove($name) | Out-Null
+                $st.Stopped = $true
+                $st.Status = 'Stopped: Try Again unconfirmed'
+                $st.Color = 'red'
+                Write-Log "Elemental Rush ($name): Try Again unconfirmed 3 times. Stopped."
+            } else {
+                $st.Status = "Try Again unconfirmed ($($st.Unconfirmed)/3)"
+                $st.Color = 'amber'
+                Write-Log "Elemental Rush ($name): Try Again unconfirmed ($($st.Unconfirmed)/3)."
+            }
+        }
+        64 {
+            $st.Unconfirmed = 0
+            $st.CooldownUntil = $utc.AddSeconds(2)
+            $cnt = Format-ElementalCounts $st.Wins $st.Retries $limit
+            $st.Status = if ($st.Wins -gt 0 -or $st.Retries -gt 0) { "Watching $([char]0x00B7) $cnt" } else { 'Waiting for popup' }
+            $st.Color = if ($st.Wins -gt 0 -or $st.Retries -gt 0) { 'green' } else { 'amber' }
+        }
+        { $_ -in 13, 16, 17 } {
+            $st.CooldownUntil = $utc.AddSeconds(2)
+            $st.Status = 'Interrupted (window or mouse moved)'
+            $st.Color = 'amber'
+            Write-Log "Elemental Rush ($name): interrupted (window or mouse moved)."
+        }
+        default {
+            $st.CooldownUntil = $utc.AddSeconds(5)
+            $st.Status = "Worker error $code"
+            $st.Color = 'red'
+            Write-Log "Elemental Rush ($name): worker error $code."
+        }
+    }
+}
+
+function Sync-ElementalWatch($clients) {
+    foreach ($name in @(Get-ActiveElementalNames)) {
+        if (-not (Find-Account $name)) {
+            $script:ElementalActive.Remove($name) | Out-Null
+            $script:ElementalState.Remove($name) | Out-Null
+        }
+    }
+    $names = New-Object System.Collections.Generic.List[string]
+    $hwnds = New-Object System.Collections.Generic.List[long]
+    $procMap = @{}
+    foreach ($c in @($clients)) { if ($c) { $procMap[[int]$c.Id] = $c } }
+    foreach ($name in @(Get-ActiveElementalNames)) {
+        $hwnd = 0L
+        if ($script:Bindings -and $script:Bindings.ContainsKey($name)) {
+            $bPid = [int]$script:Bindings[$name].Pid
+            $pr = $procMap[$bPid]
+            if ($pr -and $pr.MainWindowHandle -ne [IntPtr]::Zero -and -not $script:Logs[$bPid].Reason -and -not $script:Logs[$bPid].HungTicks) {
+                $hwnd = [long]$pr.MainWindowHandle
+            }
+        }
+        $names.Add($name)
+        $hwnds.Add($hwnd)
+    }
+    if ('ElementalWatch' -as [type]) {
+        [ElementalWatch]::SetTargets($names.ToArray(), $hwnds.ToArray())
+    }
+    if ($script:elementalTimer -and -not $script:elementalTimer.IsDisposed) {
+        $want = (Test-AnyElementalActive) -and -not $Snapshot -and -not $script:IsPreview
+        if ($want -and -not $script:elementalTimer.Enabled) { $script:elementalTimer.Start() }
+        elseif (-not $want -and $script:elementalTimer.Enabled) { $script:elementalTimer.Stop() }
+    }
+}
+
+function Stop-ElementalWatch {
+    if ($script:elementalTimer -and -not $script:elementalTimer.IsDisposed) {
+        try { $script:elementalTimer.Stop() } catch {}
+    }
+    if ('ElementalWatch' -as [type]) {
+        try { [ElementalWatch]::Stop() } catch {}
+    }
+}
+
+function Update-ElementalSchedule($clients) {
+    if ($Snapshot -or $script:IsPreview) { return }
+    Sync-ElementalWatch $clients
+    if (-not (Test-AnyElementalActive)) { return }
+    if ($script:Cfg.MacrosPaused -or (Get-Date) -lt $script:EditHoldUntil -or $script:Boss.Running -or $script:Boss.Recording) { return }
+    if (-not ('ElementalWatch' -as [type])) { return }
+    $readings = @([ElementalWatch]::Snapshot())
+    $utc = [datetime]::UtcNow
+    $pending = $null
+    foreach ($r in $readings) {
+        if (-not (Test-ElementalActive $r.Account)) { continue }
+        $st = Get-ElementalState $r.Account
+        $acct = Find-Account $r.Account
+        $limit = if ($acct) { Get-ElementalLimit $acct.ElementalLimit } else { 0 }
+        $cnt = Format-ElementalCounts $st.Wins $st.Retries $limit
+        if ($r.Hwnd -eq 0) {
+            $st.Status = 'Game not running'
+            $st.Color = 'muted'
+            continue
+        }
+        if (-not $r.CanSee) {
+            if ($r.Reason) {
+                $st.Status = "Can't see ($($r.Reason))"
+                $st.Color = 'amber'
+            }
+            continue
+        }
+        if (-not $pending -and $r.NeedsAction -and $utc -ge $st.CooldownUntil) {
+            $pending = $r
+        } elseif (-not $r.NeedsAction -and $st.Status -match '^(Game not running|Can''t see)') {
+            $st.Status = if ($st.Wins -gt 0 -or $st.Retries -gt 0) { "Watching $([char]0x00B7) $cnt" } else { 'Waiting for popup' }
+            $st.Color = if ($st.Wins -gt 0 -or $st.Retries -gt 0) { 'green' } else { 'amber' }
+        }
+    }
+    if (-not $pending) { return }
+    $name = $pending.Account
+    $acct = Find-Account $name
+    $action = Resolve-ElementalDetection $name $pending.State $acct $utc
+    if ($action -eq 'stop') {
+        [ElementalWatch]::MarkHandled($name, 3000)
+        Sync-ElementalWatch $clients
+        if (Get-Command Update-MacroSubTabDots -ErrorAction SilentlyContinue) { Update-MacroSubTabDots }
+        if (Get-Command Update-MiscStatus -ErrorAction SilentlyContinue) { Update-MiscStatus }
+        if (Get-Command Set-BossUi -ErrorAction SilentlyContinue) { Set-BossUi }
+        return
+    }
+    if (-not (Test-Path $script:BossExe) -or -not (Test-Path $script:BossWorker)) {
+        Write-Log 'Elemental Rush needs AutoHotkey v2 (64-bit) and BossRush.ahk.'
+        Stop-AllElemental 'AutoHotkey v2 missing'
+        Sync-ElementalWatch $clients
+        if (Get-Command Update-MacroSubTabDots -ErrorAction SilentlyContinue) { Update-MacroSubTabDots }
+        if (Get-Command Update-MiscStatus -ErrorAction SilentlyContinue) { Update-MiscStatus }
+        if (Get-Command Set-BossUi -ErrorAction SilentlyContinue) { Set-BossUi }
+        return
+    }
+    $script:Boss.Running = $true
+    $script:Boss.Elemental = $true
+    $script:Boss.ElementalAccount = $name
+    $script:Boss.Abort = $false
+    $worker = $null
+    $cancel = $null
+    try {
+        if (Get-Command Set-BossUi -ErrorAction SilentlyContinue) { Set-BossUi }
+        $code = 13
+        $needsFocus = -not [Tiler]::IsForeground($pending.Hwnd)
+        if ([Tiler]::Focus($pending.Hwnd)) {
+            Wait-Ui 450
+            if ($script:Boss.Abort) { return }
+            if (-not [Tiler]::IsForeground($pending.Hwnd)) {
+                $code = 13
+            } else {
+                $eventName = 'Local\BossRushStop-' + [guid]::NewGuid()
+                $cancel = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
+                $argsText = '/ErrorStdOut "' + $script:BossWorker + '" ' + $pending.Hwnd + ' ' + $eventName
+                if ($needsFocus) { $argsText += ' focus' }
+                $argsText += ' elemental'
+                $worker = Start-Process -FilePath $script:BossExe -ArgumentList $argsText -WindowStyle Hidden -PassThru
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                while (-not $worker.HasExited -and -not $script:Boss.Abort -and $watch.Elapsed.TotalSeconds -lt 15) { Wait-Ui 50 }
+                if ($script:Boss.Abort) { return }
+                $code = if ($worker.HasExited) { $worker.ExitCode } else { 15 }
+            }
+        }
+        Set-ElementalResult $name $code $acct ([datetime]::UtcNow)
+    } catch {
+        Set-ElementalResult $name 14 $acct ([datetime]::UtcNow)
+        Write-Log "Elemental Rush ($name): $($_.Exception.Message)"
+    } finally {
+        if ($worker) {
+            if (-not $worker.HasExited) {
+                if ($cancel) { [void]$cancel.Set() }
+                if (-not $worker.WaitForExit(500)) { try { $worker.Kill() } catch {} }
+            }
+            $worker.Dispose()
+        }
+        if ($cancel) { $cancel.Dispose() }
+        if ('ElementalWatch' -as [type]) { [ElementalWatch]::MarkHandled($name, 3000) }
+        $script:Boss.Running = $false
+        $script:Boss.Elemental = $false
+        $script:Boss.ElementalAccount = $null
+        Sync-ElementalWatch $clients
+        if (Get-Command Update-MacroSubTabDots -ErrorAction SilentlyContinue) { Update-MacroSubTabDots }
+        if (Get-Command Update-MiscStatus -ErrorAction SilentlyContinue) { Update-MiscStatus }
+        if (Get-Command Set-BossUi -ErrorAction SilentlyContinue) { Set-BossUi }
     }
 }

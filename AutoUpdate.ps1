@@ -113,6 +113,7 @@ function Restart-ManagerAfterUpdate($root) {
     $script:Boss.Abort = $true
     if ($script:recTimer) { $script:recTimer.Stop() }
     if ($script:timer) { $script:timer.Stop() }
+    if (Get-Command Stop-ElementalWatch -ErrorAction SilentlyContinue) { Stop-ElementalWatch }
     Save-Config
     Disable-Lock
     $argsList = @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$(Join-Path $root 'MultiRoblox.ps1')`"")

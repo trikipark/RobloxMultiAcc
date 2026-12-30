@@ -895,7 +895,7 @@ function Add-RaidNoteLine($parent, [string]$text, [bool]$isWarn, [int]$y, [int]$
     $lbl = New-Object CrispLabel
     $lbl.SetBounds(2, $y, ($width - 4), 22)
     $lbl.BackColor = $script:C.Bg
-    $lbl.Font = $script:F.Reg12
+    $lbl.Font = $script:F.Med12
     $lbl.ForeColor = if ($isWarn) { $script:C.Amber } else { $script:C.Muted }
     $lbl.TextAlign = 'MiddleLeft'
     $lbl.AutoEllipsis = $true
