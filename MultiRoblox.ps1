@@ -866,6 +866,8 @@ public class DarkChromeForm : Form {
 
     public int TitleBarHeight = 36;
     bool dwmBorder;
+    Size openSize, openClient; // from before it was minimized or maximized
+    bool comingBack;
 
     public DarkChromeForm() {
         FormBorderStyle = FormBorderStyle.Sizable;
@@ -905,7 +907,18 @@ public class DarkChromeForm : Form {
     public void ToggleMaximize() {
         PostMessage(Handle, 0x0112, (IntPtr)(IsZoomed(Handle) ? 0xF120 : 0xF030), IntPtr.Zero); // SC_RESTORE / SC_MAXIMIZE
     }
+    // When the window comes back, Windows Forms adds a normal title bar to the size from before. This window has none, so it grew each time.
+    protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified) {
+        if (comingBack && new Size(width, height) == SizeFromClientSize(openClient)) { width = openSize.Width; height = openSize.Height; }
+        base.SetBoundsCore(x, y, width, height, specified);
+    }
     protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0047) { // WM_WINDOWPOSCHANGED
+            comingBack = WindowState != FormWindowState.Normal;
+            if (!comingBack) { openSize = Size; openClient = ClientSize; }
+            try { base.WndProc(ref m); } finally { comingBack = false; }
+            return;
+        }
         if (m.Msg == 0x0083 && m.WParam != IntPtr.Zero) { // WM_NCCALCSIZE
             NCCALCSIZE_PARAMS ncp = (NCCALCSIZE_PARAMS)Marshal.PtrToStructure(m.LParam, typeof(NCCALCSIZE_PARAMS));
             int pad = GetSystemMetrics(92); // SM_CXPADDEDBORDER
