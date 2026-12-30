@@ -1,5 +1,7 @@
-// Looks at every open game about once a second and writes down what each won raid gave. The bot (RaidBot.ps1) starts it; it runs on
-// its own thread, so a slow answer to Telegram never makes it miss a popup, and it ends with the bot.
+// Looks at every open game about once a second and writes down what each won raid gave. The manager (RaidView.ps1), Raid Link
+// (RaidLink.ps1) and somebody's own bot (RaidBot.ps1) start it; it runs on its own thread, so a slow answer to Telegram never makes it
+// miss a popup, and it ends with its program. They share one list, and only one of them looks at the games at a time: the others follow
+// the list, and one of them takes over as soon as that one closes.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -251,6 +253,43 @@ public static class RaidLog {
         return false;
     }
 
+    public static string LastLine { get { lock (All) return All.Count > 0 ? Write(All[All.Count - 1]) : ""; } }
+    // What was written behind this line, oldest first. When the line is not there any more, its time decides; without a line it is everything.
+    public static List<RaidReward> After(string line, DateTime since, int most) {
+        var list = new List<RaidReward>(); RaidReward mark = string.IsNullOrEmpty(line) ? null : Parse(line);
+        lock (All) {
+            int i = mark == null ? 0 : All.Count;
+            while (i > 0 && !(Math.Abs((All[i - 1].At - mark.At).TotalSeconds) < 1 && Write(All[i - 1]) == line)) i--;
+            bool gone = mark != null && i == 0;
+            for (; i < All.Count && list.Count < most; i++) if (All[i].At >= since && !(gone && All[i].At < mark.At.AddSeconds(1))) list.Add(All[i]);
+        }
+        return list;
+    }
+    // Two lists of the same games become one. Both programs saw the same popup within its five seconds, and an account needs more than
+    // ten for a raid, so that is one raid: older's reading stays, because the bot has that one. Returns the lines that only file had.
+    public static List<string> Merge(string file, string older, DateTime since) {
+        var only = new List<string>();
+        lock (All) {
+            LoadReadOnly(older, since); var mine = System.Linq.Enumerable.ToList(System.Linq.Enumerable.OrderBy(All, r => r.At));
+            LoadReadOnly(file, since); var theirs = System.Linq.Enumerable.ToList(System.Linq.Enumerable.OrderBy(All, r => r.At));
+            var used = new bool[mine.Count]; int from = 0; All.Clear();
+            foreach (RaidReward r in theirs) {
+                while (from < mine.Count && (r.At - mine[from].At).TotalSeconds > SamePopup) from++;
+                int same = -1;
+                for (int i = from; i < mine.Count && (mine[i].At - r.At).TotalSeconds <= SamePopup; i++) if (!used[i] && IsSameRaid(mine[i], r)) { same = i; break; }
+                if (same < 0) { All.Add(r); only.Add(Write(r)); continue; }
+                used[same] = true; All.Add(mine[same].Problem != "" && r.Problem == "" ? r : mine[same]);
+            }
+            for (int i = 0; i < mine.Count; i++) if (!used[i]) All.Add(mine[i]);
+            var sorted = System.Linq.Enumerable.ToList(System.Linq.Enumerable.OrderBy(All, r => r.At)); All.Clear(); All.AddRange(sorted);
+            Rewrite();
+        }
+        return only;
+    }
+    const int SamePopup = 6;
+    // One of the two may not have known yet which account the game belongs to.
+    static bool IsSameRaid(RaidReward a, RaidReward b) { return a.Account == b.Account || ((a.Account == RaidWatch.NoAccount || b.Account == RaidWatch.NoAccount) && a.Same == b.Same); }
+
     static bool Fits(RaidReward r, DateTime since, string account) { return r.At >= since && (account == "" || r.Account == account); }
 
     // Gems counts both the raid's own gems and what salvaged items turned into.
@@ -320,6 +359,8 @@ public static class RaidWatch {
     static Dictionary<string, string> accounts = new Dictionary<string, string>();
     static Thread thread; static volatile bool stop, preferBot, ownsWatchLock; static string folder; static string[] yieldConfigs;
     public static int Pause = 1000;
+    public static string GameName = "RobloxPlayerBeta";   // the process of a game; the tests have a pretend one
+    public const string NoAccount = "Game without an account";
 
     static string Sha1Hex(string text) {
         using (var sha = SHA1.Create()) {
@@ -334,6 +375,8 @@ public static class RaidWatch {
     public static string BotWatchMutexName(string where) { return "Local\\MultiRoblox-RaidBotWatch-" + FolderHash(where); }
     public static string BotAwareMutexName(string where) { return "Local\\MultiRoblox-RaidBotAware-" + FolderHash(where); }
     public static string OldBotLockName(string configPath) { return "RaidBot-" + Sha1Hex(configPath.ToLowerInvariant()); }
+    // Null when a program that runs as administrator has it.
+    static Mutex OpenLock(string name) { try { return new Mutex(false, name); } catch (UnauthorizedAccessException) { return null; } }
     static bool MutexExists(string name) {
         Mutex m = null;
         try { m = Mutex.OpenExisting(name); return true; }
@@ -342,7 +385,7 @@ public static class RaidWatch {
         catch { return false; }
         finally { if (m != null) m.Dispose(); }
     }
-    // True when a Raid Bot is actively watching this folder (or an older pre-update bot holds its lock mutex).
+    // True when Raid Link or a Raid Bot is actively watching this folder (or an older pre-update bot holds its lock mutex).
     // A newer bot waiting for a token holds BotAwareMutexName without BotWatchMutexName, so it returns false.
     public static bool BotActive(string where, string[] legacyBotConfigs) {
         if (string.IsNullOrEmpty(where)) return false;
@@ -375,6 +418,19 @@ public static class RaidWatch {
         folder = where; preferBot = isBot; yieldConfigs = legacyBotConfigs; ownsWatchLock = false; stop = false;
         thread = new Thread(Run) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "RaidWatch" }; thread.Start();
     }
+    // Raid Link kept a list of its own before (older). Puts it into the one of this folder and returns the lines that only that one had.
+    // Null when somebody else keeps on looking at the games, because then nobody but them may write there. The manager makes way for this.
+    public static List<string> TakeIn(string where, string older, int wait) {
+        Mutex bot = OpenLock(BotWatchMutexName(where)), watch = OpenLock(WatchMutexName(where)); bool held = false;
+        try {
+            try { held = watch != null && watch.WaitOne(wait); } catch (AbandonedMutexException) { held = true; }
+            return held ? RaidLog.Merge(Path.Combine(where, "raid-rewards.txt"), older, DateTime.UtcNow.AddDays(-RaidLog.Days)) : null;
+        } finally {
+            if (held) watch.ReleaseMutex();
+            if (watch != null) watch.Dispose();
+            if (bot != null) bot.Dispose();
+        }
+    }
     public static void Stop() { stop = true; if (thread != null) thread.Join(5000); }
 
     public static RaidDrop Next() { lock (Gate) return Fresh.Count > 0 ? Fresh.Dequeue() : null; }
@@ -388,35 +444,44 @@ public static class RaidWatch {
     public static int Open { get { lock (Gate) return Games.Count; } }
     static void Note(string text) { lock (Gate) { if (Notes.Count < 50) Notes.Enqueue(text); } }
 
+    // Reads what another program has written in the list. seen is the last line that is known here; null at the start, when nothing is news.
+    static void Follow(string logPath, ref string seen) {
+        RaidLog.SyncNew(logPath, DateTime.UtcNow.AddDays(-RaidLog.Days));
+        if (seen != null) foreach (RaidReward r in RaidLog.After(seen, DateTime.UtcNow.AddMinutes(-2), 200)) lock (Gate) { if (Fresh.Count < 200) Fresh.Enqueue(new RaidDrop { Reward = r }); }
+        seen = RaidLog.LastLine;
+    }
+
     static void Run() {
-        string lastProblem = ""; DateTime trimmed = DateTime.MinValue;
+        string lastProblem = "", seen = null; DateTime trimmed = DateTime.MinValue;
         string logPath = Path.Combine(folder, "raid-rewards.txt");
         Mutex botWatch = null, watchLock = null; bool held = false;
         try {
-            if (preferBot) botWatch = new Mutex(false, BotWatchMutexName(folder));
-            watchLock = new Mutex(false, WatchMutexName(folder));
+            if (preferBot) botWatch = OpenLock(BotWatchMutexName(folder));
             while (!stop) {
                 var clock = Stopwatch.StartNew();
-                if (!preferBot && BotActive(folder, yieldConfigs)) {
+                bool makeWay = !preferBot && BotActive(folder, yieldConfigs);
+                if (makeWay && held) {
+                    seen = RaidLog.LastLine;
+                    try { watchLock.ReleaseMutex(); } catch { }
+                    held = false; ownsWatchLock = false;
+                    lock (Gate) Games.Clear();
+                }
+                if (!makeWay && !held) {
+                    if (watchLock == null) watchLock = OpenLock(WatchMutexName(folder));
+                    try { held = watchLock != null && watchLock.WaitOne(200); }
+                    catch (AbandonedMutexException) { held = true; }
                     if (held) {
-                        try { watchLock.ReleaseMutex(); } catch { }
-                        held = false; ownsWatchLock = false;
+                        ownsWatchLock = true; trimmed = DateTime.MinValue;
                         lock (Gate) Games.Clear();
                     }
-                    while (!stop && clock.ElapsedMilliseconds < Pause) Thread.Sleep(50);
-                    continue;
+                }
+                if (!held || seen == null || trimmed == DateTime.MinValue) {
+                    try { Follow(logPath, ref seen); if (!held) lastProblem = ""; }
+                    catch (Exception e) { if (e.Message != lastProblem) Note("Could not read saved raids: " + e.Message); lastProblem = e.Message; }
                 }
                 if (!held) {
-                    try { held = watchLock.WaitOne(200); }
-                    catch (AbandonedMutexException) { held = true; }
-                    if (!held) {
-                        while (!stop && clock.ElapsedMilliseconds < Pause) Thread.Sleep(50);
-                        continue;
-                    }
-                    ownsWatchLock = true;
-                    trimmed = DateTime.MinValue;
-                    try { RaidLog.SyncNew(logPath, DateTime.UtcNow.AddDays(-RaidLog.Days)); } catch (Exception e) { Note("Could not read saved raids: " + e.Message); }
-                    lock (Gate) Games.Clear();
+                    while (!stop && clock.ElapsedMilliseconds < Pause) Thread.Sleep(50);
+                    continue;
                 }
                 if ((DateTime.UtcNow - trimmed).TotalHours >= 1) {
                     trimmed = DateTime.UtcNow;
@@ -437,14 +502,14 @@ public static class RaidWatch {
 
     static void Round() {
         lock (Gate) foreach (Game g in Games.Values) g.Seen = false;
-        foreach (Process p in Process.GetProcessesByName("RobloxPlayerBeta")) using (p) {
+        foreach (Process p in Process.GetProcessesByName(GameName)) using (p) {
             IntPtr window; string key;
             try { window = p.MainWindowHandle; if (window == IntPtr.Zero) continue; key = "client/" + p.Id + "/" + p.StartTime.ToUniversalTime().Ticks; }
             catch (Exception) { continue; }   // it is just closing
             Game g;
             lock (Gate) {
                 if (!Games.TryGetValue(key, out g)) g = Games[key] = new Game();
-                g.Seen = true; string name; g.Account = accounts.TryGetValue(key, out name) ? name : "Game without an account";
+                g.Seen = true; string name; g.Account = accounts.TryGetValue(key, out name) ? name : NoAccount;
             }
             string why; RaidFrame f = RaidReader.Take(window, out why); DateTime now = DateTime.UtcNow;
             if (f == null) { g.State = why; continue; }

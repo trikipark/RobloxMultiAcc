@@ -3,6 +3,9 @@
 # small pictures of the rewards, and nothing else. There are two ways to get it:
 # - with the manager (Start bot): raid-link.json says which bot, and what this PC saves goes in the folder raid-link.
 # - as Raid Link.zip, which MailboxSetup.ps1 packs: all of that is in config.raidlink.json next to this file.
+# On a PC with the manager both use the manager's list (raid-rewards.txt), so its Raid Rewards tab and the bot show the same. While this
+# runs it looks at the games, and the manager only follows; when one of them closes, the other goes on. Raids that only the manager saw
+# are sent the next time this runs.
 param(
     [string]$ConfigPath = $(if (Test-Path -LiteralPath "$PSScriptRoot\raid-link.json") { "$PSScriptRoot\raid-link\config.raidlink.json" } else { "$PSScriptRoot\config.raidlink.json" }),
     [string]$PcName = $env:COMPUTERNAME,
@@ -13,7 +16,8 @@ $script:Folder = Split-Path -Parent $ConfigPath
 $script:Outbox = Join-Path $script:Folder 'raid-outbox'
 $script:Linked = $false; $script:Code = ''; $script:Hello = [datetime]::MinValue; $script:Problem = ''; $script:Skew = 0.0
 $script:Drops = New-Object Collections.ArrayList; $script:SentPictures = @{}
-$script:ManagerSeen = ''; $script:ManagerNext = [datetime]::MinValue
+$script:ManagerSeen = ''; $script:ManagerFolder = ''; $script:ManagerPath = ''; $script:ListFolder = ''; $script:ManagerNext = [datetime]::MinValue
+$script:Popups = @{}; $script:Sent = ''; $script:SentSaved = ''; $script:OldList = ''; $script:Behind = $false
 
 function Write-Line([string]$text) { Write-Host "$(Get-Date -Format 'HH:mm:ss')  $text" }
 function Get-RandomBytes([int]$bytes) {
@@ -90,16 +94,17 @@ function Get-ManagerConfig([string]$folder) {
     }
     return $path
 }
-function Find-ManagerFolder {
-    foreach ($one in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue)) {
-        if ("$($one.CommandLine)" -match '-File\s+(?:"([^"]+)\\MultiRoblox\.ps1"|(\S+)\\MultiRoblox\.ps1)') { return "$($Matches[1])$($Matches[2])" }
-    }
+function Find-ManagerFolder($processes) {
+    $open = @(foreach ($one in @($processes)) { if ("$($one.CommandLine)" -match '-File\s+(?:"([^"]+)\\MultiRoblox\.ps1"|(\S+)\\MultiRoblox\.ps1)') { "$($Matches[1])$($Matches[2])" } })
+    foreach ($known in $PSScriptRoot, "$($script:Config.Manager)") { if ($open -contains $known) { return $known } }   # two of them can be open
+    if ($open) { return $open[0] }
     if (Get-ManagerConfig "$($script:Config.Manager)") { return "$($script:Config.Manager)" }
     return $PSScriptRoot
 }
 function Update-Accounts([datetime]$nowUtc) {
     if ($nowUtc -ge $script:ManagerNext) {
-        $script:ManagerNext = $nowUtc.AddSeconds(60); $folder = Find-ManagerFolder; $script:ManagerPath = Get-ManagerConfig $folder
+        $script:ManagerNext = $nowUtc.AddSeconds(60); $folder = Find-ManagerFolder (Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue)
+        $script:ManagerFolder = $folder; $script:ManagerPath = Get-ManagerConfig $folder
         if ($script:ManagerPath -and $folder -ne "$($script:Config.Manager)") { Save-Setting 'Manager' $folder }
     }
     if (!$script:ManagerPath -or !(Test-Path -LiteralPath $script:ManagerPath)) { return }
@@ -112,7 +117,59 @@ function Update-Accounts([datetime]$nowUtc) {
     } catch { }   # the manager is just writing it
 }
 function Get-Status {
-    return ConvertTo-Json @{ open = [RaidWatch]::Open; trouble = @([RaidWatch]::Trouble() | Select-Object -First 8 | ForEach-Object { if ($_.Length -gt 60) { $_.Substring(0, 60) } else { $_ } }) } -Compress
+    $open = if ([RaidWatch]::Watching) { [RaidWatch]::Open } else { @(Get-Process ([RaidWatch]::GameName) -ErrorAction SilentlyContinue).Count }   # somebody's own bot looks at them
+    return ConvertTo-Json @{ open = $open; trouble = @([RaidWatch]::Trouble() | Select-Object -First 8 | ForEach-Object { if ($_.Length -gt 60) { $_.Substring(0, 60) } else { $_ } }) } -Compress
+}
+
+# ---- the list of this PC's raids. raid-sent.txt has the last line that went into a delivery, so what comes behind it is still to be sent.
+# The manager's list, when that manager has the Raid Rewards tab. Without one, a list of its own.
+function Get-ListFolder {
+    if ($script:ManagerPath -and (Test-Path -LiteralPath (Join-Path $script:ManagerFolder 'RaidView.ps1'))) {
+        $folder = Split-Path -Parent $script:ManagerPath; if (Test-Path -LiteralPath $folder) { return $folder }
+    }
+    return $script:Folder
+}
+function Save-Sent([string]$line) {
+    $script:Sent = $line
+    if ($line -ceq $script:SentSaved) { return }
+    $path = Join-Path $script:Folder 'raid-sent.txt'
+    [IO.File]::WriteAllText("$path.new", $line, (New-Object Text.UTF8Encoding $false))
+    Move-Item -LiteralPath "$path.new" -Destination $path -Force; $script:SentSaved = $line
+}
+function Open-List {
+    $list = Join-Path $script:ListFolder 'raid-rewards.txt'; $own = Join-Path $script:Folder 'raid-rewards.txt'; $sent = Join-Path $script:Folder 'raid-sent.txt'
+    $isNew = !(Test-Path -LiteralPath $sent); $only = $null
+    if ($own -ne $list -and (Test-Path -LiteralPath $own)) {
+        # The list from before both shared one. All of it was sent, and what only the manager's list had was not.
+        $only = [RaidWatch]::TakeIn($script:ListFolder, $own, 10000)
+        if ($null -ne $only) {
+            $script:OldList = $own; $from = Join-Path $script:Folder 'raid-pictures'; $to = Join-Path $script:ListFolder 'raid-pictures'
+            [void](New-Item -ItemType Directory -Path $to -Force)
+            foreach ($one in @(Get-ChildItem -LiteralPath $from -Filter *.png -ErrorAction SilentlyContinue)) { if (!(Test-Path -LiteralPath (Join-Path $to $one.Name))) { Copy-Item -LiteralPath $one.FullName -Destination $to } }
+        }
+    }
+    [RaidLog]::LoadReadOnly($list, [datetime]::UtcNow.AddDays(-[RaidLog]::Days))
+    $script:Sent = $script:SentSaved = $(if ($isNew) { '' } else { [IO.File]::ReadAllText($sent).Trim("`r", "`n") })
+    if ($null -ne $only) {
+        $since = [datetime]::UtcNow.AddDays(-7)
+        foreach ($line in $only) { $reward = [RaidLog]::Parse($line); if ($reward -and $reward.At -ge $since) { Add-ForBot $reward $null } }
+        $script:Sent = [RaidLog]::LastLine
+    } elseif ($isNew -and ((Test-Path -LiteralPath $own) -and $script:Config.Key)) { $script:Sent = [RaidLog]::LastLine }   # sent already, before there was a raid-sent.txt
+    $late = $script:Drops.Count + [RaidLog]::After($script:Sent, [datetime]::UtcNow.AddDays(-7), [int]::MaxValue).Count
+    if ($late) { Write-Line "$late raids were not sent yet. They go out now." }
+}
+# Starts looking at the games. Another manager that was opened meanwhile has another list, so this goes on in that one.
+function Update-List {
+    $folder = Get-ListFolder
+    if ($folder -eq $script:ListFolder) { return }
+    if ([RaidWatch]::Running) { [RaidWatch]::Stop(); do { Read-Drops -All; Save-Delivery } while ($script:Behind) }
+    $script:ListFolder = $folder; Open-List; [RaidWatch]::Start($folder, $true)
+}
+# The picture of a popup that was not clear: the manager's Raid Rewards tab opens it. 30 at most.
+function Save-UnreadPopup($drop) {
+    if (!$drop.Popup -or !$drop.Reward.Problem -or $script:ListFolder -eq $script:Folder) { return }
+    $folder = Join-Path $script:ListFolder 'raid-unread'; [void](New-Item -ItemType Directory -Path $folder -Force)
+    if (@(Get-ChildItem -LiteralPath $folder -Filter *.png).Count -lt 30) { [IO.File]::WriteAllBytes((Join-Path $folder "$($drop.Reward.At.ToString('yyyyMMdd-HHmmss'))-$($drop.Reward.Problem).png"), $drop.Popup) }
 }
 
 # ---- what goes into the mailbox. Every delivery is a file until it has arrived, so nothing is lost without internet or after a restart.
@@ -128,31 +185,41 @@ function ConvertTo-SmallPng([byte[]]$png) {
 }
 # Only what the bot may send as a message gets its picture: a kept item from Mythic up, or one that could not be read.
 function Test-WantsPopup($drop) { return $drop.Popup -and ($drop.Reward.Problem -in 'name', 'rarity' -or (!$drop.Reward.Salvaged -and $drop.Reward.Rarity -in 'Divine', 'Secret', 'Limited', 'Mythic')) }
-function Read-Drops {
+function Add-ForBot($reward, [byte[]]$png) {
+    $popup = ''; if ($png) { try { $popup = [Convert]::ToBase64String((ConvertTo-SmallPng $png)) } catch { } }
+    $picture = if ($reward.Item -and !$reward.Problem) { [RaidWatch]::PictureName($reward.Item, $reward.Rarity, $reward.Salvaged) } else { '' }
+    [void]$script:Drops.Add(@{ Reward = $reward; Line = [RaidLog]::Write($reward); Popup = $popup; Picture = $picture })
+}
+# Takes what is new in the list, whoever wrote it there. The popups come from the watcher itself, a moment after their line.
+function Read-Drops([switch]$All) {
     while ($note = [RaidWatch]::NextNote()) { Write-Line $note }
     while ($drop = [RaidWatch]::Next()) {
-        $line = [RaidLog]::Write($drop.Reward); $cut = $line.IndexOf("`t")
-        $line = $drop.Reward.At.AddSeconds($script:Skew).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) + $line.Substring($cut)
-        $popup = ''; if (Test-WantsPopup $drop) { try { $popup = [Convert]::ToBase64String((ConvertTo-SmallPng $drop.Popup)) } catch { } }
-        $picture = if ($drop.Reward.Item -and !$drop.Reward.Problem) { [RaidWatch]::PictureName($drop.Reward.Item, $drop.Reward.Rarity, $drop.Reward.Salvaged) } else { '' }
-        [void]$script:Drops.Add(@{ Line = $line; Popup = $popup; Picture = $picture })
+        if (Test-WantsPopup $drop) { $script:Popups[[RaidLog]::Write($drop.Reward)] = $drop.Popup }
+        try { Save-UnreadPopup $drop } catch { Write-Line "Could not keep a picture of something unclear: $_" }
         if ($drop.Reward.Problem -in 'name', 'rarity') { Write-Line "$($drop.Reward.Account) got something I could not read." }
         elseif ($drop.Reward.Item -and !$drop.Reward.Salvaged) { Write-Line "$($drop.Reward.Account) got $($drop.Reward.Item) ($($drop.Reward.Rarity))." }
+    }
+    $now = [datetime]::UtcNow; $new = [RaidLog]::After($script:Sent, $now.AddDays(-7), 2000); $script:Behind = $new.Count -eq 2000
+    foreach ($reward in $new) {
+        $age = ($now - $reward.At).TotalSeconds
+        if (!$All -and $age -gt -2 -and $age -lt 3) { break }   # its popup may still be on the way
+        $line = [RaidLog]::Write($reward); Add-ForBot $reward $script:Popups[$line]
+        $script:Popups.Remove($line); $script:Sent = $line
     }
 }
 function Save-Delivery {
     while ($script:Drops.Count) {
         $lines = New-Object Collections.ArrayList; $popups = New-Object Collections.ArrayList; $pictures = New-Object Collections.ArrayList; $size = 0
         while ($script:Drops.Count -and $lines.Count -lt 300) {
-            $drop = $script:Drops[0]
+            $drop = $script:Drops[0]; $line = $drop.Reward.At.AddSeconds($script:Skew).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) + $drop.Line.Substring($drop.Line.IndexOf("`t"))
             $wants = @(@{ name = $drop.Picture; png = '' } | Where-Object { $_.name -and !$script:SentPictures[$_.name] })
-            foreach ($one in $wants) { $file = Join-Path $script:Folder "raid-pictures\$($one.name)"; if ((Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -le 60KB) { $one.png = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) } }
+            foreach ($one in $wants) { $file = Join-Path $script:ListFolder "raid-pictures\$($one.name)"; if ((Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -le 60KB) { $one.png = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) } }
             $more = $drop.Line.Length + $drop.Popup.Length + ($wants | ForEach-Object { $_.png.Length } | Measure-Object -Sum).Sum
             if ($lines.Count -and $size + $more -gt 500000) { break }
             $script:Drops.RemoveAt(0); $size += $more
             if ($drop.Popup -and $drop.Popup.Length -lt 400000) { [void]$popups.Add(@{ line = $lines.Count; png = $drop.Popup }) }
             foreach ($one in $wants) { if ($one.png) { [void]$pictures.Add($one); $script:SentPictures[$one.name] = $true } }
-            [void]$lines.Add($drop.Line)
+            [void]$lines.Add($line)
         }
         [void](New-Item -ItemType Directory -Path $script:Outbox -Force)
         $name = Join-Path $script:Outbox "$([datetime]::UtcNow.Ticks)"
@@ -160,6 +227,8 @@ function Save-Delivery {
         Move-Item -LiteralPath "$name.tmp" -Destination "$name.json"
         Start-Sleep -Milliseconds 20   # so the next name is a later one
     }
+    Save-Sent $script:Sent   # only now: after a power cut they go out twice, and the bot takes them once
+    if ($script:OldList) { Move-Item -LiteralPath $script:OldList -Destination "$($script:OldList).old" -Force; $script:OldList = '' }
 }
 # Sends what waits, oldest first. $false when this PC was removed from the bot.
 function Send-Deliveries {
@@ -217,7 +286,7 @@ function Initialize-RaidLink {
 # The manager's button stops it. What was won in the last seconds is still saved, and sent when the mailbox can be reached.
 function Complete-RaidLink {
     Write-Line 'Stopping...'
-    [RaidWatch]::Stop(); Read-Drops; Save-Delivery
+    [RaidWatch]::Stop(); Read-Drops -All; Save-Delivery
     if ($script:Linked -and !$script:Problem) { [void](Send-Deliveries) }
 }
 
@@ -235,24 +304,24 @@ function Start-RaidLink {
     if ($other) { Write-Line $other; return 5 }
     [void]$script:Stop.Reset()
     Disable-WindowSelect; Initialize-RaidLink
-    [RaidLog]::Load((Join-Path $script:Folder 'raid-rewards.txt'), [datetime]::UtcNow.AddDays(-[RaidLog]::Days))
-    Update-Accounts ([datetime]::UtcNow); [RaidWatch]::Start($script:Folder)
+    Update-Accounts ([datetime]::UtcNow); Update-List
     Write-Line 'Watching the open games for raid rewards. Keep them open, not minimized: a minimized game cannot be read.'
     if (!$script:ManagerPath) { Write-Line 'I do not see your Roblox manager yet. Open it, so I know which game is which account.' }
-    $next = [datetime]::MinValue; $start = [datetime]::UtcNow
+    $next = [datetime]::MinValue; $start = [datetime]::UtcNow; $asked = $false
     while ($true) {
         $now = [datetime]::UtcNow
-        Update-Accounts $now; Read-Drops
+        Update-Accounts $now; Update-List; Read-Drops
         if ($now -ge $next) {
-            Save-Delivery
+            if ($asked) { Save-Delivery }   # the first answer of the mailbox says whether this PC's clock is right
             if (!$script:Linked -and !$script:Config.Linked -and ($now - $script:Hello).TotalMinutes -ge 10) { if (!(Send-Hello)) { return 3 } }
             if ($script:Hello -gt [datetime]::MinValue -or $script:Config.Linked) {
                 if (!(Send-Deliveries)) {
-                    Save-Setting 'Key' ''; Save-Setting 'Linked' $false
+                    Save-Setting 'Key' ''; Save-Setting 'Linked' $false; Save-Sent ''   # the bot forgot them, so the next link sends them again
                     Write-Line 'This PC was removed in the bot, so I stopped sending. Start me again to link it again.'; return 4
                 }
             }
             $next = [datetime]::UtcNow.AddSeconds($(if ($script:Linked -or $script:Config.Linked -or ($now - $start).TotalMinutes -gt 10) { $SendSeconds } else { [Math]::Min(4, $SendSeconds) }))   # somebody is waiting for the link
+            if (!$asked -or $script:Behind) { $asked = $true; $next = [datetime]::MinValue }
         }
         if ($script:Stop.WaitOne(500)) { Complete-RaidLink; return 0 }
     }

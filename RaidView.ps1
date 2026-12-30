@@ -30,6 +30,7 @@ $script:RaidViewState = @{
     ConfigStamp   = ''
     LinksSig      = ''
     StatusSig     = ''
+    Reader        = ''
     LastRenderUtc      = [datetime]::MinValue
     LastUnreadAlertUtc = [datetime]::MinValue
     Dirty              = $true
@@ -427,11 +428,21 @@ function Sync-RaidWatchLinks {
     [RaidWatch]::Link($keys, $names)
 }
 
+# The other program that looks at the games now, or ''. It writes in the same list, so this tab shows what it sees.
+function Get-RaidReaderName {
+    if (-not (Test-RaidBotActive)) { return '' }
+    if (Test-RaidLinkRunning) { return 'Raid Link' }
+    # A Raid Link from another folder: it has only the first of the two locks of a Raid Bot
+    $folder = Get-RaidViewFolder
+    if ((Test-RaidMutexExists (Get-RaidBotMutexName $folder)) -and -not (Test-RaidMutexExists (Get-RaidBotAwareMutexName $folder))) { return 'Raid Link' }
+    return 'Raid Bot'
+}
+
 function Get-RaidViewStatusInfo {
     if (-not $script:RaidReady) { return [pscustomobject]@{ Text = 'Reader unavailable'; IsWarn = $true; IsOn = $false } }
-    $botOn = if ($script:IsSnapshot) { $false } else { Test-RaidBotActive }
     if ($script:IsSnapshot) { return [pscustomobject]@{ Text = 'Watching 2 games'; IsWarn = $false; IsOn = $true } }
-    if ($botOn) { return [pscustomobject]@{ Text = 'Watching via Raid Bot'; IsWarn = $false; IsOn = $true } }
+    $reader = Get-RaidReaderName
+    if ($reader) { return [pscustomobject]@{ Text = "Watching via $reader"; IsWarn = $false; IsOn = $true } }
     if ([RaidWatch]::Watching) {
         $trouble = @([RaidWatch]::Trouble())
         $open = [RaidWatch]::Open
@@ -448,23 +459,28 @@ function Get-RaidViewStatusInfo {
 function Sync-RaidViewWatchState {
     if (-not $script:RaidReady -or $script:IsSnapshot) { return }
     $want = [bool]($script:chkRaidWatch -and $script:chkRaidWatch.Checked)
-    $botOn = Test-RaidBotActive
-    if ($want -and -not $botOn) {
+    if ($want) {
         if (-not $script:RaidViewState.Loaded) { [void](Sync-RaidLogFromDisk $true) }
         Sync-RaidWatchLinks
-        if (-not [RaidWatch]::Running) {
-            [void](Sync-RaidLogFromDisk $false)
+        # It keeps running while Raid Link or a Raid Bot looks at the games: it makes way for them, and takes over when they close
+        [void](Sync-RaidLogFromDisk $false)
+        $reader = Get-RaidReaderName
+        $started = -not [RaidWatch]::Running
+        if ($started) {
             $legacy = [string[]]@((Get-RaidBotConfigPath))
             [RaidWatch]::Start((Get-RaidViewFolder), $false, $legacy)
-            if (Get-Command Write-Log -ErrorAction SilentlyContinue) { Write-Log 'Raid rewards: watching open games.' }
+        }
+        if ($started -or $reader -ne $script:RaidViewState.Reader) {
+            $script:RaidViewState.Reader = $reader
             $script:RaidViewState.Dirty = $true
+            if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
+                Write-Log $(if ($reader) { "Raid rewards: $reader watches the games. The manager takes over when it closes." } else { 'Raid rewards: watching open games.' })
+            }
         }
     } else {
         if ([RaidWatch]::Running) {
             [RaidWatch]::Stop()
-            if (Get-Command Write-Log -ErrorAction SilentlyContinue) {
-                Write-Log $(if ($botOn) { 'Raid rewards: Raid Bot is running, switching to read-only sync.' } else { 'Raid rewards: stopped watching.' })
-            }
+            if (Get-Command Write-Log -ErrorAction SilentlyContinue) { Write-Log 'Raid rewards: stopped watching.' }
             $script:RaidViewState.Dirty = $true
         }
         [void](Sync-RaidLogFromDisk $false)

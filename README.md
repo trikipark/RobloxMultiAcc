@@ -123,7 +123,7 @@ Open **Anime Pixel Legend > Raid Rewards** to track drops directly inside Multi 
 - Turn on **Track raids** to watch open Roblox windows passively (it never clicks or moves the mouse). Keep game windows **un-minimized** (covered is fine).
 - Filter by **Last hour / Last 24h / Last 7d** and by account (using the dropdown or clicking a row in the **Accounts** column), and switch between **Kept** (raids won, gems, kept items with owning account(s), salvaged, and scrolls/loot) and paginated **Kept log** (always showing owning account, rarity, grade, stats, boss, and time).
 - Click the bell icon to cycle **Alerts** (**the best**, **all Mythics**, or **off**) for matching desktop tray notifications and Log entries on rare drops or unreadable popups. Clicking an unreadable row in **Kept log** opens its saved popup screenshot.
-- If `Raid Bot.bat` is running against the same folder, the manager automatically pauses its own watcher and reads `raid-rewards.txt` so nothing is recorded twice.
+- The manager and Raid Link (below) share one list, `raid-rewards.txt`, so the tab and `/raids` show the same raids and nothing is recorded twice. While Raid Link is open it watches the games and the tab follows along (**Watching via Raid Link**). When Raid Link closes, the manager takes over within a few seconds if **Track raids** is on. When the manager closes, Raid Link goes on. `Raid Bot.bat` works the same way.
 
 ## Raid rewards on Telegram
 
@@ -146,8 +146,9 @@ What it does:
 - `/raids` shows raids won, gems, scrolls, and what was kept and salvaged, for the last hour, 24 hours or 7 days, for all accounts or one.
 - **Kept items** lists every item that was not salvaged, with its grade and stats.
 - The bot sends a message when an item rarer than Mythic drops, or a Mythic of grade S. The **Alerts** button changes that to every Mythic, or off.
-- It counts from the moment you start it, only while the Raid Link window is open, and keeps eight days. Raids are sent about every 30 seconds. Without internet they wait on your PC.
-- It counts on its own: it does not need **Track raids** on the **Raid Rewards** tab, and does not change what that tab shows.
+- Raids are sent about every 30 seconds while the Raid Link window is open, and kept for eight days. Without internet they wait on your PC.
+- It uses the same list as the **Raid Rewards** tab. What the manager counted while Raid Link was closed is sent the next time Raid Link starts, up to seven days back. That includes raids from before you linked the PC. It does not need **Track raids**, but with that on the manager keeps counting while Raid Link is closed.
+- `/raids` can be up to a minute behind the tab. With more than one linked PC it adds them all up, while the tab shows only its own PC.
 - It only looks at the game windows and never clicks. Windows may be covered by others, but **not minimized**.
 - Account names come from the manager, so launch the games from there. Any other game shows as "Game without an account".
 
@@ -209,6 +210,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Frozen.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidRewards.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidView.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidLink.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidTakeover.ps1
 ```
 
 The scheduler test simulates four clients across three hourly cycles, including restarts and retries. The raid test requires AutoHotkey v2 and builds synthetic frames from the bundled label samples. It checks all three tabs, Normal through Nightmare to Abyss, the Auto Raid guard and the two Leave Raid clicks. It cannot check actual game rendering or timing. The Pixelmas test plays through a pretend event menu at three window sizes, with ignored clicks and an unknown difficulty.
@@ -228,7 +230,7 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
 
-`raid-link.json` says which bot **Start bot** links to. The folder `raid-link` (git-ignored) has what Raid Link saves: the key of your PC, and raids that wait to be sent. Keep the key secret.
+`raid-link.json` says which bot **Start bot** links to. The folder `raid-link` (git-ignored) has what Raid Link saves: the key of your PC, raids that wait to be sent, and which raid was sent last. Keep the key secret.
 
 `config.raidbot.json` (git-ignored) belongs to a raid bot of your own: `Token`, `Admin` (your Telegram account, linked by the Start button) and `RaidAlerts` (`best`, `mythic` or `off`).
 

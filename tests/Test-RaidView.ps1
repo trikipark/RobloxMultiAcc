@@ -192,6 +192,18 @@ try {
     try { Assert-Same 'running' (Test-RaidLinkRunning $linkCfg) 'True' } finally { $lm.Dispose() }
     Assert-Same 'not running any more' (Test-RaidLinkRunning $linkCfg) 'False'
 
+    # ---- which program looks at the games
+    $script:RaidViewState.SnapshotDir = $work; $readerMutex = New-Object System.Threading.Mutex($false, ([RaidWatch]::BotWatchMutexName($work)))
+    try {
+        Assert-Same 'a Raid Link from another folder' (Get-RaidReaderName) 'Raid Link'
+        $awareMutex = New-Object System.Threading.Mutex($false, (Get-RaidBotAwareMutexName $work))
+        try { Assert-Same 'somebody''s own bot' "$(Get-RaidReaderName), $((Get-RaidViewStatusInfo).Text)" 'Raid Bot, Watching via Raid Bot' } finally { $awareMutex.Dispose() }
+        $lm = New-Object System.Threading.Mutex($false, (Get-RaidLinkMutexName))
+        try { Assert-Same 'Raid Link' "$(Get-RaidReaderName), $((Get-RaidViewStatusInfo).Text)" 'Raid Link, Watching via Raid Link' } finally { $lm.Dispose() }
+    } finally { $readerMutex.Dispose() }
+    Assert-Same 'the manager itself' (Get-RaidReaderName) ''
+    $script:RaidViewState.SnapshotDir = ''
+
     # ---- the lock of somebody's own bot
     $botCfg = Join-Path $work 'config.raidbot.json'
     Assert-Same 'lock mutex name matches RaidBot.ps1' (Get-RaidBotLockMutexName $botCfg) "RaidBot-$(Get-RaidViewSum ([Text.Encoding]::UTF8.GetBytes($botCfg.ToLowerInvariant())))"
@@ -265,11 +277,18 @@ try {
         [RaidWatch]::Start($r3Dir, $false)
         Start-Sleep -Milliseconds 350
         Assert-Same 'r3 watcher waits while lock held' ([RaidWatch]::Watching) 'False'
+        # meanwhile it follows the list: what the other program writes is news here too, but what was there before is not
+        Assert-Same 'r3 nothing new yet' ($null -eq [RaidWatch]::Next()) 'True'
+        [IO.File]::AppendAllText((Join-Path $r3Dir 'raid-rewards.txt'), "$([RaidLog]::Write((New-TestDrop 'From the other one' 'Secret' $false 'alpha' ([datetime]::UtcNow))))`r`n")
+        $followed = $null; $deadline = (Get-Date).AddSeconds(3)
+        while (-not $followed -and (Get-Date) -lt $deadline) { $followed = [RaidWatch]::Next(); Start-Sleep -Milliseconds 50 }
+        Assert-Same 'r3 follows the list' "$($followed.Reward.Item) $([RaidLog]::Sum([datetime]::MinValue, '').Raids)" 'From the other one 1'
         $holder.ReleaseMutex()
         $acquired = $false
         $deadline = (Get-Date).AddSeconds(2)
         while (-not [RaidWatch]::Watching -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
         Assert-Same 'r3 watcher acquires after release' ([RaidWatch]::Watching) 'True'
+        Assert-Same 'r3 tells it once' ($null -eq [RaidWatch]::Next()) 'True'
     } finally {
         [RaidWatch]::Stop()
         [RaidWatch]::Pause = $oldPause
