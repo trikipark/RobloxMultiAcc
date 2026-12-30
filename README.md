@@ -120,7 +120,7 @@ When the event ends, turn **Auto raid** off.
 
 Open **Anime Pixel Legend > Raid Rewards** to track drops directly inside Multi Roblox Manager without running a separate bot window.
 
-- Turn on **Track raids** to watch open Roblox windows passively (it never clicks or moves the mouse). Keep game windows **un-minimized** (covered is fine).
+- Turn on **Track raids** to watch open Roblox windows passively (it never clicks or moves the mouse). Keep game windows **un-minimized** (covered is fine). If the tab says **Can't see** a game, Windows gives no picture of it at that moment, and its raids are not counted meanwhile. Windows 10 may draw a yellow border around the games while they are watched.
 - Filter by **Last hour / Last 24h / Last 7d** and by account (using the dropdown or clicking a row in the **Accounts** column), and switch between **Kept** (raids won, gems, kept items with owning account(s), salvaged, and scrolls/loot) and paginated **Kept log** (always showing owning account, rarity, grade, stats, boss, and time).
 - Click the bell icon to cycle **Alerts** (**the best**, **all Mythics**, or **off**) for matching desktop tray notifications and Log entries on rare drops or unreadable popups. Clicking an unreadable row in **Kept log** opens its saved popup screenshot.
 - The manager and Raid Link (below) share one list, `raid-rewards.txt`, so the tab and `/raids` show the same raids and nothing is recorded twice. While Raid Link is open it watches the games and the tab follows along (**Watching via Raid Link**). When Raid Link closes, the manager takes over within a few seconds if **Track raids** is on. When the manager closes, Raid Link goes on. `Raid Bot.bat` works the same way.
@@ -209,6 +209,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdate.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Frozen.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidRewards.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidView.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidCamera.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidLink.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RaidTakeover.ps1
 ```

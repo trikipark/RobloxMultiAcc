@@ -1,5 +1,6 @@
 // Reads the game's "RAID CLEARED!" popup from a picture of the window. It only looks: no clicks, no keys, no focus.
-// Windows draws the picture itself (PrintWindow), so a game under other windows can be read too. A minimized one cannot.
+// Windows hands over the picture it already has of the window (RaidCamera), so a game under other windows can be read too. A minimized
+// one cannot.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -40,15 +41,177 @@ public class RaidFrame {
     }
 }
 
+// The finished picture of a window, from Windows.Graphics.Capture. PrintWindow tells the game to wipe and draw its window instead, and on
+// some PCs it then flashes white every time. Windows before version 1903 does not have this. Use it from one thread only.
+public static class RaidCamera {
+    [StructLayout(LayoutKind.Sequential)] struct Size { public int W, H; }
+    [StructLayout(LayoutKind.Sequential)] struct Texture { public uint W, H, Mips, Count, Format, Samples, Quality, Usage, Bind, Cpu, Misc; }
+    [StructLayout(LayoutKind.Sequential)] struct Mapped { public IntPtr Data; public int Row, Depth; }
+    delegate int Do(IntPtr me);
+    delegate int Put(IntPtr me, byte on);
+    delegate int Get(IntPtr me, out IntPtr thing);
+    delegate int GetSize(IntPtr me, out Size size);
+    delegate int GetAs(IntPtr me, ref Guid kind, out IntPtr thing);
+    delegate int ForWindow(IntPtr me, IntPtr hwnd, ref Guid kind, out IntPtr item);
+    delegate int NewPool(IntPtr me, IntPtr device, int format, int pictures, Size size, out IntPtr pool);
+    delegate int ResizePool(IntPtr me, IntPtr device, int format, int pictures, Size size);
+    delegate int NewSession(IntPtr me, IntPtr item, out IntPtr session);
+    delegate int NewTexture(IntPtr me, ref Texture kind, IntPtr data, out IntPtr texture);
+    delegate int Map(IntPtr me, IntPtr texture, uint part, int how, uint flags, out Mapped to);
+    delegate void Describe(IntPtr me, out Texture kind);
+    delegate void Unmap(IntPtr me, IntPtr texture, uint part);
+    delegate void Copy(IntPtr me, IntPtr to, IntPtr from);
+    [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(IntPtr adapter, int driver, IntPtr software, uint flags, IntPtr levels, uint count, uint sdk, out IntPtr device, out int level, out IntPtr context);
+    [DllImport("d3d11.dll")] static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgi, out IntPtr device);
+    [DllImport("combase.dll")] static extern int RoGetActivationFactory(IntPtr name, ref Guid kind, out IntPtr factory);
+    [DllImport("combase.dll", CharSet = CharSet.Unicode)] static extern int WindowsCreateString(string text, int length, out IntPtr made);
+    [DllImport("combase.dll")] static extern int WindowsDeleteString(IntPtr made);
+
+    const string Item = "79C3F95B-31F7-4EC2-A464-632EF5D30760", ItemForWindow = "3628E81B-3CAC-4C60-B7F4-23CE0E0C3356", Pools = "589B103F-6BBC-5DF5-A991-02E28B3B66D5",
+        Session2 = "2C39AE40-7D2E-5044-804E-8B6799D4CF9E", Session3 = "F2CDD966-22AE-5EA1-9596-3A289344C3BE", Closable = "30D5A829-7FA4-4026-83BB-D75BAE4EA99E",
+        Direct3DDevice = "A37624AB-8D5F-4650-9D3E-9EAE3D9BC670", DxgiDevice = "54EC77FA-1377-44E6-8C32-88FD5F44C84C", DxgiAccess = "A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1", Texture2D = "6F15AAF2-D208-4E89-9AB4-489535D34F9C";
+    const int Bgra = 87;
+
+    // One open game. Copy is its newest picture, where the processor can read it. Missed counts the looks without a new one.
+    class Shot { public IntPtr Item, Pool, Session, Copy; public Size Size; public int CopyW, CopyH, Missed; }
+    static readonly Dictionary<IntPtr, Shot> Shots = new Dictionary<IntPtr, Shot>();
+    static IntPtr device, context, winDevice, items, pools;
+    static int failed; static DateTime retry = DateTime.MinValue;
+    public static string Problem = "";   // why this PC cannot do it, empty when it can
+
+    static Delegate Call(IntPtr thing, int slot, Type kind) { return Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(thing), slot * IntPtr.Size), kind); }
+    static void Check(int result) { if (result < 0) Marshal.ThrowExceptionForHR(result, new IntPtr(-1)); }
+    static IntPtr As(IntPtr thing, string kind) { Guid id = new Guid(kind); IntPtr r; return Marshal.QueryInterface(thing, ref id, out r) < 0 ? IntPtr.Zero : r; }
+    static void Drop(ref IntPtr thing) { if (thing != IntPtr.Zero) Marshal.Release(thing); thing = IntPtr.Zero; }
+    static void End(ref IntPtr thing) {
+        if (thing == IntPtr.Zero) return;
+        IntPtr c = As(thing, Closable); if (c != IntPtr.Zero) { ((Do)Call(c, 6, typeof(Do)))(c); Marshal.Release(c); }
+        Drop(ref thing);
+    }
+    static IntPtr Factory(string name, string kind) {
+        IntPtr text, r; Guid id = new Guid(kind); Check(WindowsCreateString(name, name.Length, out text));
+        try { Check(RoGetActivationFactory(text, ref id, out r)); return r; } finally { WindowsDeleteString(text); }
+    }
+
+    static void Prepare() {
+        if (pools != IntPtr.Zero) return;
+        items = Factory("Windows.Graphics.Capture.GraphicsCaptureItem", ItemForWindow);
+        int level, made = D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context);
+        if (made < 0) Check(D3D11CreateDevice(IntPtr.Zero, 5, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context));   // without a graphics card
+        IntPtr dxgi = As(device, DxgiDevice), plain = IntPtr.Zero;
+        try { Check(CreateDirect3D11DeviceFromDXGIDevice(dxgi, out plain)); winDevice = As(plain, Direct3DDevice); } finally { Drop(ref dxgi); Drop(ref plain); }
+        pools = Factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", Pools);
+    }
+
+    static Shot Start(IntPtr hwnd) {
+        var s = new Shot(); Guid kind = new Guid(Item);
+        try {
+            Check(((ForWindow)Call(items, 3, typeof(ForWindow)))(items, hwnd, ref kind, out s.Item));
+            Check(((GetSize)Call(s.Item, 7, typeof(GetSize)))(s.Item, out s.Size));
+            // Room for one picture: Windows stops copying until it is taken, so between two looks this costs nothing.
+            Check(((NewPool)Call(pools, 6, typeof(NewPool)))(pools, winDevice, Bgra, 1, s.Size, out s.Pool));
+            Check(((NewSession)Call(s.Pool, 10, typeof(NewSession)))(s.Pool, s.Item, out s.Session));
+            // No mouse pointer in it, and no yellow frame around the game. Windows 10 cannot leave the frame out.
+            foreach (string part in new string[] { Session2, Session3 }) { IntPtr p = As(s.Session, part); if (p != IntPtr.Zero) { ((Put)Call(p, 7, typeof(Put)))(p, 0); Marshal.Release(p); } }
+            Check(((Do)Call(s.Session, 6, typeof(Do)))(s.Session));
+        } catch { Stop(s); throw; }
+        Shots[hwnd] = s; return s;
+    }
+    static void Stop(Shot s) { End(ref s.Session); End(ref s.Pool); Drop(ref s.Item); Drop(ref s.Copy); }
+
+    // Takes the picture that waits, if there is one.
+    static bool Next(Shot s) {
+        IntPtr frame, surface = IntPtr.Zero, access = IntPtr.Zero, texture = IntPtr.Zero; Size size;
+        Check(((Get)Call(s.Pool, 7, typeof(Get)))(s.Pool, out frame));
+        if (frame == IntPtr.Zero) return false;
+        try {
+            Check(((GetSize)Call(frame, 8, typeof(GetSize)))(frame, out size));
+            if (size.W == s.Size.W && size.H == s.Size.H) {
+                Check(((Get)Call(frame, 6, typeof(Get)))(frame, out surface)); access = As(surface, DxgiAccess); Guid kind = new Guid(Texture2D);
+                Check(((GetAs)Call(access, 3, typeof(GetAs)))(access, ref kind, out texture));
+                Texture t; ((Describe)Call(texture, 10, typeof(Describe)))(texture, out t);
+                if (s.Copy == IntPtr.Zero || s.CopyW != t.W || s.CopyH != t.H) {
+                    Drop(ref s.Copy); t.Usage = 3; t.Bind = 0; t.Cpu = 0x20000; t.Misc = 0;   // one that the processor may read
+                    Check(((NewTexture)Call(device, 5, typeof(NewTexture)))(device, ref t, IntPtr.Zero, out s.Copy)); s.CopyW = (int)t.W; s.CopyH = (int)t.H;
+                }
+                ((Copy)Call(context, 47, typeof(Copy)))(context, s.Copy, texture); return true;
+            }
+        } finally { Drop(ref texture); Drop(ref access); Drop(ref surface); End(ref frame); }
+        // The window has another size now, and the next picture will have it too.
+        s.Size = size; if (size.W > 0 && size.H > 0) Check(((ResizePool)Call(s.Pool, 6, typeof(ResizePool)))(s.Pool, winDevice, Bgra, 1, size));
+        return false;
+    }
+
+    // This part of the window's picture, or null with the reason in why.
+    public static RaidFrame Take(IntPtr hwnd, Rectangle part, out string why) {
+        why = "Windows gives no picture: " + Problem;
+        if (DateTime.UtcNow < retry) return null;
+        try {
+            Prepare(); Shot s; bool first = !Shots.TryGetValue(hwnd, out s); if (first) s = Start(hwnd);
+            bool got = Next(s);   // this one has waited since the last look, so a newer one is better
+            for (int wait = s.Missed > 0 ? 0 : first ? 100 : 30; wait > 0; wait--) { if (Next(s)) { got = true; break; } System.Threading.Thread.Sleep(5); }
+            failed = 0; Problem = "";
+            // Nothing new since the last look: the screen is off, for example. An old picture could count as a second reading.
+            if (!got) { s.Missed++; why = "no new picture from Windows"; return null; }
+            s.Missed = 0; why = "";
+            // The picture can be a dot smaller than the window says it is. What is missing stays black.
+            int x0 = Math.Max(0, part.X), y0 = Math.Max(0, part.Y), w = Math.Min(part.Width, s.CopyW - x0), h = Math.Min(part.Height, s.CopyH - y0);
+            if (w < 1 || h < 1) { why = "the picture is too small"; return null; }
+            Mapped m; Check(((Map)Call(context, 14, typeof(Map)))(context, s.Copy, 0, 1, 0, out m));
+            try {
+                var f = new RaidFrame(part.Width, part.Height);
+                for (int y = 0; y < h; y++) Marshal.Copy(new IntPtr(m.Data.ToInt64() + (long)(y0 + y) * m.Row + x0 * 4), f.Px, y * f.W, w);
+                return f;
+            } finally { ((Unmap)Call(context, 15, typeof(Unmap)))(context, s.Copy, 0); }
+        } catch (Exception e) {   // no such thing in this Windows, or the graphics driver has restarted
+            Close(); why = "Windows gives no picture: " + e.Message; if (++failed >= 3) { Problem = e.Message; retry = DateTime.UtcNow.AddMinutes(1); }
+            return null;
+        }
+    }
+
+    // Stops looking at every window that is not one of these.
+    public static void Keep(ICollection<IntPtr> windows) {
+        var gone = new List<IntPtr>(); foreach (IntPtr h in Shots.Keys) if (!windows.Contains(h)) gone.Add(h);
+        foreach (IntPtr h in gone) { Stop(Shots[h]); Shots.Remove(h); }
+    }
+    public static void Close() { Keep(new IntPtr[0]); Drop(ref pools); Drop(ref items); Drop(ref winDevice); Drop(ref context); Drop(ref device); }
+}
+
+// Whether anybody can see a window now. PrintWindow may only be used on one that nobody sees.
+public static class RaidScreen {
+    delegate uint Changed(IntPtr mine, uint kind, IntPtr setting);
+    [StructLayout(LayoutKind.Sequential)] struct Listener { public Changed Call; public IntPtr Mine; }
+    [DllImport("powrprof.dll")] static extern uint PowerSettingRegisterNotification(ref Guid setting, uint flags, ref Listener who, out IntPtr handle);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint otherwise);
+    [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr d);
+    static Listener listener; static bool listening; static volatile bool off;
+
+    // Windows tells once at the start and then at every change whether the screen is off (0), on (1) or dimmed (2).
+    static void Listen() {
+        if (listening) return;
+        listening = true; listener.Call = delegate(IntPtr mine, uint kind, IntPtr setting) { if (setting != IntPtr.Zero && kind == 0x8013) off = Marshal.ReadInt32(setting, 20) == 0; return 0; };
+        Guid display = new Guid("6FE69556-704A-47A0-8F24-C28D936FDA47"); IntPtr handle; PowerSettingRegisterNotification(ref display, 2, ref listener, out handle);
+    }
+    public static bool Off { get { Listen(); return off; } }
+    static bool Locked { get { IntPtr d = OpenInputDesktop(0, false, 1); if (d == IntPtr.Zero) return true; CloseDesktop(d); return false; } }
+    public static bool Sees(IntPtr window) { return !Off && MonitorFromWindow(window, 0) != IntPtr.Zero && !Locked; }
+}
+
 public static class RaidReader {
     [StructLayout(LayoutKind.Sequential)] struct Box { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct Spot { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Spot p);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out Box r, int size);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Box r);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
 
-    // The picture of a window's inside, or null with the reason in why: "minimized", "not responding", "no picture".
+    public static int OldWay;   // how many pictures came from PrintWindow
+
+    // The picture of a window's inside, or null with the reason in why, such as "minimized" or "not responding".
     public static RaidFrame Take(IntPtr hwnd, out string why) {
         why = "";
         if (IsIconic(hwnd)) { why = "minimized"; return null; }
@@ -58,6 +221,13 @@ public static class RaidReader {
         try {
             Box c;
             if (!GetClientRect(hwnd, out c) || c.R < 200 || c.B < 150) { why = "no picture"; return null; }
+            Box all; var corner = new Spot();   // the inside begins below the title bar
+            if (ClientToScreen(hwnd, ref corner) && DwmGetWindowAttribute(hwnd, 9, out all, 16) == 0) {
+                RaidFrame f = RaidCamera.Take(hwnd, new Rectangle(corner.X - all.L, corner.Y - all.T, c.R, c.B), out why); if (f != null) return f;
+            }
+            // PrintWindow makes the game flash white on some PCs, so never while somebody can see it. Windows before 1903 has nothing else.
+            if (RaidScreen.Sees(hwnd) && Environment.OSVersion.Version.Build >= 18362) { if (why == "") why = "no picture"; return null; }
+            OldWay++; why = "";
             using (var b = new Bitmap(c.R, c.B, PixelFormat.Format32bppRgb)) {
                 bool ok;
                 using (var g = Graphics.FromImage(b)) {

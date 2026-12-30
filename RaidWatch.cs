@@ -452,7 +452,7 @@ public static class RaidWatch {
     }
 
     static void Run() {
-        string lastProblem = "", seen = null; DateTime trimmed = DateTime.MinValue;
+        string lastProblem = "", lastCamera = "", seen = null; DateTime trimmed = DateTime.MinValue;
         string logPath = Path.Combine(folder, "raid-rewards.txt");
         Mutex botWatch = null, watchLock = null; bool held = false;
         try {
@@ -463,7 +463,7 @@ public static class RaidWatch {
                 if (makeWay && held) {
                     seen = RaidLog.LastLine;
                     try { watchLock.ReleaseMutex(); } catch { }
-                    held = false; ownsWatchLock = false;
+                    held = false; ownsWatchLock = false; RaidCamera.Close();
                     lock (Gate) Games.Clear();
                 }
                 if (!makeWay && !held) {
@@ -487,12 +487,16 @@ public static class RaidWatch {
                     trimmed = DateTime.UtcNow;
                     try { RaidLog.Trim(trimmed); } catch (Exception e) { Note("Could not clear the old raids: " + e.Message); }
                 }
-                try { Round(); lastProblem = ""; }
+                try {
+                    Round(); lastProblem = "";
+                    if (RaidCamera.Problem != "" && lastCamera == "") Note("Windows gives no picture of the games: " + RaidCamera.Problem);
+                    lastCamera = RaidCamera.Problem;
+                }
                 catch (Exception e) { if (e.Message != lastProblem) Note("Could not look at the games: " + e.Message); lastProblem = e.Message; }
                 while (!stop && clock.ElapsedMilliseconds < Pause) Thread.Sleep(50);
             }
         } finally {
-            ownsWatchLock = false;
+            ownsWatchLock = false; RaidCamera.Close();
             if (held && watchLock != null) { try { watchLock.ReleaseMutex(); } catch { } }
             if (watchLock != null) watchLock.Dispose();
             if (botWatch != null) botWatch.Dispose();
@@ -501,6 +505,7 @@ public static class RaidWatch {
     }
 
     static void Round() {
+        var windows = new List<IntPtr>();
         lock (Gate) foreach (Game g in Games.Values) g.Seen = false;
         foreach (Process p in Process.GetProcessesByName(GameName)) using (p) {
             IntPtr window; string key;
@@ -511,7 +516,7 @@ public static class RaidWatch {
                 if (!Games.TryGetValue(key, out g)) g = Games[key] = new Game();
                 g.Seen = true; string name; g.Account = accounts.TryGetValue(key, out name) ? name : NoAccount;
             }
-            string why; RaidFrame f = RaidReader.Take(window, out why); DateTime now = DateTime.UtcNow;
+            windows.Add(window); string why; RaidFrame f = RaidReader.Take(window, out why); DateTime now = DateTime.UtcNow;
             if (f == null) { g.State = why; continue; }
             // A game always moves. The same picture for a minute means that Windows is not drawing it.
             int mark = 17; for (int i = 0; i < f.Px.Length; i += 97) mark = mark * 31 + f.Px[i];
@@ -520,6 +525,7 @@ public static class RaidWatch {
             RaidReward read = RaidReader.Read(f), save = g.Eye.Look(read, now);
             if (save != null) Save(save, g.Account, read != null && read.Same == save.Same ? f : null);
         }
+        RaidCamera.Keep(windows);
         lock (Gate) { var gone = new List<string>(); foreach (KeyValuePair<string, Game> g in Games) if (!g.Value.Seen) gone.Add(g.Key); foreach (string key in gone) Games.Remove(key); }
     }
 
