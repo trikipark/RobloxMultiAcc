@@ -1232,10 +1232,10 @@ function Update-RaidRewardsView([bool]$force = $false) {
             $row.NameFont = $script:F.Med12
             $row.SubFont = $script:F.Reg12
             $row.RightFont = $script:F.Reg12
-            $row.Tag = $acc.Name
+            $row.Tag = 'fullwidth'
             $row.Add_Click({
                 param($s, $e)
-                $clicked = [string]$s.Tag
+                $clicked = [string]$s.AccountName
                 Set-RaidViewAccount $(if ($script:RaidViewState.Account -eq $clicked) { '' } else { $clicked })
             })
             $rInner.Controls.Add($row)
