@@ -7,6 +7,7 @@
 #Include FoodLabels.ahk
 #Include Food.ahk
 #Include Pixelmas.ahk
+#Include ElementalRush.ahk
 CoordMode "Mouse", "Screen"
 stopEvent := 0
 DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
@@ -274,6 +275,8 @@ try {
             FileAppend("pixelmas raid" v.raid " level" v.level " ready" v.ready " tab " v.tab.x "," v.tab.y " next " v.next.x "," v.next.y " solo " v.solo.x "," v.solo.y " close " v.close.x "," v.close.y " ", "*")
         if b := FoodButton(f)
             FileAppend("bagButton " b.x "," b.y " ", "*")
+        if em := ElementalModal(f)
+            FileAppend("elemental " em.kind " noKeys" (em.noKeys ? 1 : 0) " retry " em.retry.x "," em.retry.y " ", "*")
         if p := FoodPopup(f)
             FileAppend("replacePopup close " p.close.x "," p.close.y (p.replace ? " replace " p.replace.x "," p.replace.y : "") " ", "*")
         if v := FoodView(f) {
@@ -304,6 +307,8 @@ try {
                 ExitApp RunAfk("ahk_id " A_Args[1], focus)
             if extra = "pixelmas"
                 ExitApp RunPixelmas("ahk_id " A_Args[1], focus)
+            if extra = "elemental"
+                ExitApp RunElementalRush("ahk_id " A_Args[1], focus)
             if RegExMatch(extra,"^feed([1-9]|10)x([1-5])$",&m)
                 ExitApp RunFeed("ahk_id " A_Args[1], Integer(m[1]), Integer(m[2]), focus)
             if !RegExMatch(extra,"^raid([123])$",&m)

@@ -51,7 +51,18 @@ $script:NavButtons         = @{}
 $script:Pages              = @{}
 $script:HeaderActions      = @{}
 $script:BossSteps  = New-Object System.Collections.ArrayList   # hashtables: X, Y (0..1 of the client area), Wait (ms to wait after the click)
-$script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; LastClick = $null; WasDown = $false }
+$script:Boss       = @{ Recording = $false; Running = $false; Abort = $false; LastClick = $null; WasDown = $false; Elemental = $false; ElementalAccount = $null }
+$script:ElementalWatchReady = $false
+try {
+    if (-not ('ElementalWatch' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'ElementalWatch.cs') -ReferencedAssemblies System.Drawing
+    }
+    $script:ElementalWatchReady = $true
+} catch {
+    $script:ElementalWatchReady = $false
+}
+$script:MiscRowControls = @()
+$script:MiscListSignature = ''
 . (Join-Path $PSScriptRoot 'BossSchedule.ps1')
 . (Join-Path $PSScriptRoot 'AutoUpdate.ps1')
 . (Join-Path $PSScriptRoot 'FpsCap.ps1')
@@ -384,6 +395,7 @@ function Import-Config {
                                               NewAccount = $(if ($null -ne $a.NewAccount) { [bool]$a.NewAccount } else { $false })
                                               Pixelmas = Test-PixelmasEnabled $a
                                               Raid = Get-RaidIndex $a.Raid; Food = Get-FoodHours $a.Food; FoodType = Get-FoodType $a.FoodType
+                                              ElementalLimit = Get-ElementalLimit $a.ElementalLimit
                                               Fps = Get-FpsCap $a.Fps; Mute = [bool]$a.Mute })
             }
         }
@@ -419,7 +431,7 @@ function Save-Config {
 
 # ---------------------------------------------------------------- helpers
 function Get-LogSource($msg) {
-    if ($msg -match '^(?:Boss Rush|Auto Feed|Pixelmas|Raid|Anti-AFK)\s*\(([^,\)]+)') { return $Matches[1].Trim() }
+    if ($msg -match '^(?:Boss Rush|Auto Feed|Pixelmas|Elemental Rush|Raid|Anti-AFK)\s*\(([^,\)]+)') { return $Matches[1].Trim() }
     if ($msg -match "^'([^']+)'") { return $Matches[1].Trim() }
     if ($msg -match 'account\s+''([^'']+)''') { return $Matches[1].Trim() }
     if ($msg -match '^Active macro:\s*(.+?)\.?$') { return $Matches[1].Trim() }
@@ -431,8 +443,8 @@ function Get-LogSource($msg) {
 function Write-Log($msg) {
     if ($TileOnly) { Write-Host $msg; return }
     $color = if ($msg -match 'error|failed|[Cc]ould not|unconfirmed|unverified|interrupted|disconnected|not found|giving up|is frozen|no stable|no profile|lock is OFF|holds the lock') { $script:C.Red }
-             elseif ($msg -match 'is running \(PID|Start Rush clicked|raid HUD detected|raid started|lock acquired|Update installed|Added account|clicked Play and closed menu|: ate \d|Saved account') { $script:C.Green }
-             elseif ($msg -match 'Warning|waiting for|resting|nothing eaten|: no .+ left to eat|paused|no client|no Play button|no Pixelmas button|no Roblox|Rejoining|refreshed|installer|disappeared|Update available|left its browser|Closed |Stopped ') { $script:C.Amber }
+             elseif ($msg -match 'is running \(PID|Start Rush clicked|raid HUD detected|raid started|lock acquired|Update installed|Added account|clicked Play and closed menu|clicked Try Again|reached limit|: ate \d|Saved account') { $script:C.Green }
+             elseif ($msg -match 'Warning|waiting for|resting|nothing eaten|: no .+ left to eat|out of keys|paused|no client|no Play button|no Pixelmas button|no Roblox|Rejoining|refreshed|installer|disappeared|Update available|left its browser|Closed |Stopped ') { $script:C.Amber }
              else { $script:C.Fg }
     $timeStr = Get-Date -Format 'HH:mm:ss'
     $src = Get-LogSource ([string]$msg)
@@ -5487,12 +5499,13 @@ function Show-AccountDialog($acct) {
     $txtName.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'e.g. Alvax09') })
     $txtGame.Add_HandleCreated({ param($s, $e) [void][Popup]::SendMessage($s.Handle, 0x1501, [IntPtr]1, 'Place ID or private-server link') })
 
-    # Preserve existing per-account macro settings (BossRush, Raid, Food, FoodType, Pixelmas) when saving.
+    # Preserve existing per-account macro settings (BossRush, Raid, Food, FoodType, Pixelmas, ElementalLimit) when saving.
     $keepBossRush = if ($acct) { Test-BossRushEnabled $acct } else { $true }
     $keepRaid     = if ($acct) { Get-RaidIndex $acct.Raid } else { 0 }
     $keepFood     = if ($acct) { Get-FoodHours $acct.Food } else { 0 }
     $keepFoodType = if ($acct) { Get-FoodType $acct.FoodType } else { 1 }
     $keepPixelmas = if ($acct) { Test-PixelmasEnabled $acct } else { $true }
+    $keepElemLim  = if ($acct) { Get-ElementalLimit $acct.ElementalLimit } else { 0 }
 
     # handlers must NOT use GetNewClosure(): that gives them a private $script: scope and the result would be lost
     $script:dlgResult = $null
@@ -5501,7 +5514,7 @@ function Show-AccountDialog($acct) {
         PickBrowser = $pickBrowser; PickProfile = $pickProfile; PickFps = $pickFps
         Name = $txtName; Browser = $cmbBrowser; Profile = $cmbProfile; ProfileList = @()
         Game = $txtGame; Rejoin = $chk; NewAccount = $chkNewAcc; Delay = $txtDelay; Fps = $fps; Mute = $chkMute
-        KeepBossRush = $keepBossRush; KeepRaid = $keepRaid; KeepFood = $keepFood; KeepFoodType = $keepFoodType; KeepPixelmas = $keepPixelmas
+        KeepBossRush = $keepBossRush; KeepRaid = $keepRaid; KeepFood = $keepFood; KeepFoodType = $keepFoodType; KeepPixelmas = $keepPixelmas; KeepElementalLimit = $keepElemLim
         Editing = if ($isEdit) { $acct } else { $null }
     }
     if ($acct) {
@@ -5548,7 +5561,7 @@ function Show-AccountDialog($acct) {
             Rejoin = [bool]$d.Rejoin.Checked; NewAccount = [bool]$d.NewAccount.Checked
             Delay = [math]::Min(3600, [int]($d.Delay.Text -replace '\D', ''))
             Fps = $script:FpsChoices[$d.Fps.SelectedIndex]; Mute = [bool]$d.Mute.Checked
-            BossRush = [bool]$d.KeepBossRush; Raid = [int]$d.KeepRaid; Food = [int]$d.KeepFood; FoodType = [int]$d.KeepFoodType; Pixelmas = [bool]$d.KeepPixelmas
+            BossRush = [bool]$d.KeepBossRush; Raid = [int]$d.KeepRaid; Food = [int]$d.KeepFood; FoodType = [int]$d.KeepFoodType; Pixelmas = [bool]$d.KeepPixelmas; ElementalLimit = [int]$d.KeepElementalLimit
         }
         $d.Form.DialogResult = 'OK'
     })
@@ -5800,6 +5813,136 @@ function Show-TimerDialog([string]$acctName, [string]$kind) {
     }
 }
 
+function Show-ElementalLimitDialog([string]$acctName) {
+    $a = Find-Account $acctName
+    if (-not $a) { return $null }
+    $curLim = Get-ElementalLimit $a.ElementalLimit
+
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = $acctName
+    $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.KeyPreview = $true
+    $f.ClientSize = New-Object System.Drawing.Size(360, 216); $f.BackColor = $script:C.Panel; $f.ForeColor = $script:C.Fg; $f.Font = $script:F.Reg12
+    Enable-DoubleBuffer $f
+    $script:elemDlgDwmBorder = $false
+    $f.Add_HandleCreated({ param($s, $e)
+        try {
+            $round = 2; $r1 = [DarkTitle]::DwmSetWindowAttribute($s.Handle, 33, [ref]$round, 4)
+            $bcol = 0x00242424; $r2 = [DarkTitle]::DwmSetWindowAttribute($s.Handle, 34, [ref]$bcol, 4)
+            $script:elemDlgDwmBorder = ($r1 -eq 0 -and $r2 -eq 0)
+        } catch { $script:elemDlgDwmBorder = $false }
+    })
+    $f.Add_Paint({ param($s, $e)
+        if (-not $script:elemDlgDwmBorder) {
+            $pen = New-Object System.Drawing.Pen (RGB '#242424')
+            $e.Graphics.DrawRectangle($pen, 0, 0, ($s.Width - 1), ($s.Height - 1))
+            $pen.Dispose()
+        }
+    })
+
+    $divFoot = New-Object System.Windows.Forms.Panel
+    $divFoot.Location = New-Object System.Drawing.Point(0, 161); $divFoot.Size = New-Object System.Drawing.Size(360, 1); $divFoot.BackColor = RGB '#1c1c1c'
+    $f.Controls.Add($divFoot)
+
+    $titleLbl = New-At (New-Label $f.Text $false) 20 16
+    $titleLbl.Font = $script:F.Semi14; $titleLbl.UseMnemonic = $false
+    $titleLbl.MaximumSize = New-Object System.Drawing.Size(292, 24); $titleLbl.AutoEllipsis = $true
+    $titleLbl.Margin = New-Object System.Windows.Forms.Padding(0)
+    $f.Controls.Add($titleLbl)
+
+    $x = New-Object SmoothIconButton
+    $x.IconData = $script:Icons['cancel'][0]; $x.IconFilled = $false; $x.IconSize = 14
+    $x.ForeColor = RGB '#a8a8a8'; $x.AccessibleName = 'Close'; $x.DialogResult = 'Cancel'
+    $x.Location = New-Object System.Drawing.Point(316, 14); $x.Size = New-Object System.Drawing.Size(24, 24)
+    $f.Controls.Add($x)
+
+    $lblPrompt = New-At (New-Label 'Stop after wins (0 = until out of keys)' $true) 20 52
+    $lblPrompt.Font = $script:F.Reg12; $lblPrompt.ForeColor = $script:C.Muted; $lblPrompt.Margin = New-Object System.Windows.Forms.Padding(0)
+    $f.Controls.Add($lblPrompt)
+
+    $txtLim = New-Object System.Windows.Forms.TextBox; $txtLim.BorderStyle = 'None'
+    $boxLim = New-InputBox $txtLim 74; $boxLim.Left = 20; $boxLim.Width = 320; $boxLim.Height = 34
+    $txtLim.Font = $script:F.Semi12; $txtLim.Width = 296; $txtLim.Top = 9
+    $txtLim.Text = [string]$curLim
+    $f.Controls.Add($boxLim)
+
+    $px = 20
+    foreach ($pr in @(@('All keys', '0'), @('10', '10'), @('25', '25'), @('50', '50'))) {
+        $pb = New-GhostBtn $pr[0] $null $false $false
+        $pb.Height = 24; $pb.Margin = New-Object System.Windows.Forms.Padding(0)
+        $pb.Location = New-Object System.Drawing.Point($px, 118)
+        $pb.Tag = $pr[1]
+        $pb.FitWidth()
+        $pb.Add_Click({ param($s, $e)
+            $script:elemDlg.Input.Text = [string]$s.Tag
+            $script:elemDlg.Input.Focus()
+            $script:elemDlg.Input.SelectionStart = $script:elemDlg.Input.Text.Length
+        })
+        $f.Controls.Add($pb)
+        $px += $pb.Width + 6
+    }
+
+    $cancel = New-Object SmoothTextButton
+    $cancel.Text = 'Dismiss'; $cancel.Font = $script:F.Semi12; $cancel.AutoSize = $false
+    $cancel.Size = New-Object System.Drawing.Size(78, 30)
+    $cancel.Location = New-Object System.Drawing.Point(186, 173); $cancel.DialogResult = 'Cancel'
+    $cancel.BackColor = $script:C.Btn; $cancel.ForeColor = $script:C.Fg
+    $cancel.BorderColor = $script:C.Line; $cancel.HoverBorderColor = (RGB '#3a3e48'); $cancel.CornerRadius = 6
+
+    $ok = New-Object SmoothTextButton
+    $ok.Text = 'Save'; $ok.Font = $script:F.Semi12; $ok.AutoSize = $false
+    $ok.Size = New-Object System.Drawing.Size(68, 30)
+    $ok.Location = New-Object System.Drawing.Point(272, 173)
+    $ok.BackColor = $script:C.Accent; $ok.ForeColor = [System.Drawing.Color]::Black
+    $ok.CornerRadius = 6
+    $f.Controls.AddRange(@($cancel, $ok))
+    $f.AcceptButton = $ok; $f.CancelButton = $cancel
+
+    $script:elemDlgResult = $null
+    $script:elemDlg = @{ Form = $f; Input = $txtLim }
+    $ok.Add_Click({
+        $d = $script:elemDlg
+        $raw = $d.Input.Text.Trim()
+        $n = 0
+        if (-not [int]::TryParse($raw, [ref]$n) -or $n -lt 0 -or $n -gt 9999) {
+            [System.Windows.Forms.MessageBox]::Show('Enter a number from 0 (until out of keys) to 9999.', 'Multi Roblox') | Out-Null
+            $d.Input.Focus(); $d.Input.SelectAll()
+            return
+        }
+        $script:elemDlgResult = [int]$n
+        $d.Form.DialogResult = 'OK'
+    })
+
+    $shade = New-Object System.Windows.Forms.Form
+    $shade.FormBorderStyle = 'None'; $shade.StartPosition = 'Manual'; $shade.ShowInTaskbar = $false
+    $shade.BackColor = $script:C.Backdrop; $shade.Opacity = 0.72
+    $shade.Bounds = $script:form.RectangleToScreen($script:form.ClientRectangle)
+    $shade.Add_Click({ $script:elemDlg.Form.DialogResult = 'Cancel' })
+    $script:elemDlg.Shade = $shade
+
+    $area = [System.Windows.Forms.Screen]::FromControl($script:form).WorkingArea
+    $left = $shade.Left + [int](($shade.Width - $f.Width) / 2); $top = $shade.Top + [int](($shade.Height - $f.Height) / 2)
+    $f.Location = New-Object System.Drawing.Point(
+        [math]::Max($area.Left, [math]::Min($left, $area.Right - $f.Width)),
+        [math]::Max($area.Top,  [math]::Min($top,  $area.Bottom - $f.Height))
+    )
+
+    $f.Add_Shown({
+        [void][Popup]::EnableWindow($script:elemDlg.Shade.Handle, $true)
+        $script:elemDlg.Input.Focus()
+        $script:elemDlg.Input.SelectAll()
+    })
+
+    $script:EditHoldUntil = (Get-Date).AddMinutes(2)
+    try {
+        $shade.Show($script:form)
+        if ($f.ShowDialog($shade) -eq 'OK') { return $script:elemDlgResult }
+        return $null
+    } finally {
+        $script:EditHoldUntil = [datetime]::MinValue
+        $shade.Close(); $shade.Dispose(); $f.Dispose(); $script:form.Activate()
+    }
+}
+
 # How to link this PC to the Pixel Prices bot (Raid Link.bat), behind the faint ? on the Anime Pixel Legend page. The README has the same steps.
 $script:RaidGuide = @(
     @('Click Start bot', 'It opens the Pixel Prices bot in Telegram.'),
@@ -5932,8 +6075,14 @@ function Wait-Ui($ms) {   # sleeps while keeping the window responsive
 }
 
 function Set-BossUi {
-    if ($script:AplSubTab -eq 'rewards') { $script:lblBoss.Visible = $false; return }
+    if ($script:AplSubTab -in 'rewards', 'misc') { $script:lblBoss.Visible = $false; return }
     if ($script:Cfg.MacrosPaused) { $script:lblBoss.Text = 'All macros are paused. Click the Resume icon at the top right to continue.'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
+    if (Test-AnyElementalActive) {
+        $who = (Get-ActiveElementalNames) -join ', '
+        $script:lblBoss.Text = "Paused while Elemental Rush runs ($who)."
+        $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true
+        return
+    }
     if ($script:Boss.Running) { $script:lblBoss.Text = 'Running Boss Rush / raid / food checks...'; $script:lblBoss.ForeColor = $script:C.Amber; $script:lblBoss.Visible = $true; return }
     if ($script:chkBoss.Checked) {
         $enabledCount = @($script:Accounts | Where-Object { Test-BossRushEnabled $_ }).Count
@@ -6179,9 +6328,11 @@ function Update-Tick {
     Set-BossUi
     Update-BossTimers
     if (-not $script:IsPreview) {
+        Update-ElementalSchedule $procs
         if ($script:Cfg.ActiveMacro -eq 'apl') { Update-BossSchedule $procs }
         Update-AfkSchedule $procs
     }
+    Update-MiscStatus
     Update-RaidViewTick
     Update-RaidLinkUi
     if (-not $script:IsPreview) { Update-AutoUpdate $PSScriptRoot }
@@ -6394,6 +6545,13 @@ function Update-MacroSubTabDots {
         $script:tabRewards.DotOn = [bool](($script:chkRaidWatch -and $script:chkRaidWatch.Checked) -or (Test-RaidBotActive))
         $script:tabRewards.RefreshState()
     }
+    if ($script:tabMisc -and -not $script:tabMisc.IsDisposed) {
+        $script:tabMisc.DotOn = [bool](Test-AnyElementalActive)
+        $script:tabMisc.RefreshState()
+    }
+    if ($script:btnStopAllElemental -and -not $script:btnStopAllElemental.IsDisposed) {
+        $script:btnStopAllElemental.Enabled = [bool](Test-AnyElementalActive)
+    }
 }
 
 function Set-ActiveMacro($key) {
@@ -6418,7 +6576,7 @@ function Set-MacrosPaused([bool]$paused) {
     if ($paused) { $script:Boss.Abort = $true }
     else { $script:BossLayout = $null }   # windows may have been moved meanwhile: tile again, which also leaves a few seconds before the mouse is used
     Save-Config
-    Write-Log $(if ($paused) { 'All macros paused (Boss Rush, raids, Auto Feed, Pixelmas and Anti-AFK).' } else { 'Macros resumed.' })
+    Write-Log $(if ($paused) { 'All macros paused (Boss Rush, raids, Auto Feed, Pixelmas, Elemental Rush and Anti-AFK).' } else { 'Macros resumed.' })
     Update-PauseUi
     Set-BossUi
 }
@@ -6481,6 +6639,7 @@ function Set-ActivePage($pageId) {
     Update-PageHeaderCounts
     if ($pageId -eq 'macro_apl') {
         if ($script:AplSubTab -eq 'rewards') { Update-RaidRewardsView $true }
+        elseif ($script:AplSubTab -eq 'misc') { Rebuild-MiscRows $false; Layout-MiscTable; Update-MiscStatus }
         else { Rebuild-MacroRows $false; Layout-MacroTable; Update-BossTimers }
     }
     if ($pageId -eq 'clients') {
@@ -6526,22 +6685,238 @@ function Layout-SidebarControls {
 function Set-AplSubTab($tab) {
     $script:AplSubTab = $tab
     $isRewards = ($tab -eq 'rewards')
-    $script:tabBoss.IsActive = ($tab -eq 'bossrush'); $script:tabFeed.IsActive = ($tab -eq 'autofeed'); $script:tabPixelmas.IsActive = ($tab -eq 'pixelmas'); $script:tabRewards.IsActive = $isRewards
-    $script:tabBoss.RefreshState(); $script:tabFeed.RefreshState(); $script:tabPixelmas.RefreshState(); $script:tabRewards.RefreshState()
+    $isMisc = ($tab -eq 'misc')
+    $isMacroTable = (-not $isRewards -and -not $isMisc)
+    $script:tabBoss.IsActive = ($tab -eq 'bossrush'); $script:tabFeed.IsActive = ($tab -eq 'autofeed'); $script:tabPixelmas.IsActive = ($tab -eq 'pixelmas'); $script:tabRewards.IsActive = $isRewards; $script:tabMisc.IsActive = $isMisc
+    $script:tabBoss.RefreshState(); $script:tabFeed.RefreshState(); $script:tabPixelmas.RefreshState(); $script:tabRewards.RefreshState(); $script:tabMisc.RefreshState()
     $script:chkBoss.Visible = ($tab -eq 'bossrush')
     $script:chkFood.Visible = ($tab -eq 'autofeed')
     $script:chkPixelmas.Visible = ($tab -eq 'pixelmas')
     $script:chkRaidWatch.Visible = $isRewards
-    $script:macroTableHeader.Visible = -not $isRewards
-    $script:macroRowsHost.Visible = -not $isRewards
+    $script:btnStopAllElemental.Visible = $isMisc
+    $script:macroTableHeader.Visible = $isMacroTable
+    $script:macroRowsHost.Visible = $isMacroTable
     $script:pnlRewards.Visible = $isRewards
+    $script:pnlMisc.Visible = $isMisc
     if ($isRewards) {
         $script:lblBoss.Visible = $false
         Update-RaidRewardsView $true
+    } elseif ($isMisc) {
+        $script:lblBoss.Visible = $false
+        Rebuild-MiscRows $true
+        Layout-MiscTable
+        Update-MiscStatus
     } else {
         Set-BossUi
         Rebuild-MacroRows $true
         Update-BossTimers
+    }
+}
+
+function Build-MiscPanel {
+    $pnl = New-Object System.Windows.Forms.Panel
+    $pnl.Dock = 'Fill'; $pnl.BackColor = $script:C.Bg; $pnl.Visible = $false
+
+    $intro = New-Object System.Windows.Forms.Panel
+    $intro.Dock = 'Top'; $intro.Height = 102; $intro.BackColor = $script:C.Bg
+    $sec = New-Object CrispLabel
+    $sec.Text = 'ELEMENTAL RUSH'
+    $sec.Font = $script:F.Semi12; $sec.ForeColor = $script:C.FgStrong; $sec.BackColor = $script:C.Bg
+    $sec.SetBounds(0, 18, 300, 20); $sec.TextAlign = 'MiddleLeft'
+    $sub1 = New-Object CrispLabel
+    $sub1.Text = 'Start Elemental Rush in-game, then turn on Auto-retry. Clicks Try Again on Victory or Defeated.'
+    $sub1.Font = $script:F.Med12; $sub1.ForeColor = $script:C.HeaderText; $sub1.BackColor = $script:C.Bg
+    $sub1.SetBounds(0, 44, 700, 20); $sub1.TextAlign = 'MiddleLeft'; $sub1.AutoEllipsis = $true
+    $sub2 = New-Object CrispLabel
+    $sub2.Text = 'Stops when out of keys or at the win limit (leaving the popup open). Other macros pause while active.'
+    $sub2.Font = $script:F.Med12; $sub2.ForeColor = $script:C.HeaderText; $sub2.BackColor = $script:C.Bg
+    $sub2.SetBounds(0, 66, 700, 20); $sub2.TextAlign = 'MiddleLeft'; $sub2.AutoEllipsis = $true
+    $intro.Add_Resize({ param($s, $e)
+        $nw = [math]::Max(200, $s.ClientSize.Width)
+        if ($s.Controls.Count -ge 3) { $s.Controls[1].Width = $nw; $s.Controls[2].Width = $nw }
+    })
+    $intro.Controls.AddRange(@($sec, $sub1, $sub2))
+
+    $hdr = New-Object BorderPanel
+    $hdr.Dock = 'Top'; $hdr.Height = 33; $hdr.BackColor = $script:C.Bg
+    $hdr.BottomLine = $script:C.Line
+    $script:miscHeaderPanel = $hdr
+    $script:miscHeaderLabels = @()
+    $hdrTexts = @('Account', 'Auto-retry', 'Stop after', 'Status')
+    for ($i = 0; $i -lt 4; $i++) {
+        $hl = New-Object CrispLabel
+        $hl.Text = $hdrTexts[$i]
+        $hl.ForeColor = $script:C.HeaderText; $hl.Font = $script:F.Semi11; $hl.BackColor = $script:C.Bg
+        $hl.TextAlign = if ($i -eq 3) { 'MiddleRight' } else { 'MiddleLeft' }
+        $hdr.Controls.Add($hl)
+        $script:miscHeaderLabels += $hl
+    }
+
+    $rows = New-Object VerticalScrollPanel
+    $rows.Dock = 'Fill'; $rows.BackColor = $script:C.Bg
+    $rows.Add_Resize({ Layout-MiscTable })
+    $rows.Add_VisibleChanged({ if ($this.Visible) { Layout-MiscTable } })
+    $script:miscRowsHost = $rows
+
+    $pnl.Controls.Add($rows)
+    $pnl.Controls.Add($hdr)
+    $pnl.Controls.Add($intro)
+    return $pnl
+}
+
+function Layout-MiscTable {
+    if (-not $script:miscRowsHost -or $script:miscRowsHost.IsDisposed -or -not $script:miscRowsHost.Visible) { return }
+    $w = [math]::Max(360, $script:miscRowsHost.ClientSize.Width)
+    $w1 = [int][math]::Floor($w * 0.24)
+    $w2 = [int][math]::Floor($w * 0.14)
+    $w3 = [int][math]::Floor($w * 0.24)
+    $c2 = $w1; $c3 = $c2 + $w2; $c4 = $c3 + $w3
+    $w4 = [math]::Max(100, $w - $c4)
+    if ($script:miscHeaderLabels -and $script:miscHeaderLabels.Count -eq 4) {
+        $script:miscHeaderLabels[0].SetBounds(0, 0, $w1, 32)
+        $script:miscHeaderLabels[1].SetBounds($c2, 0, $w2, 32)
+        $script:miscHeaderLabels[2].SetBounds($c3, 0, $w3, 32)
+        $script:miscHeaderLabels[3].SetBounds($c4, 0, $w4, 32)
+    }
+    foreach ($rc in @($script:MiscRowControls)) {
+        if (-not $rc.Row -or $rc.Row.IsDisposed) { continue }
+        $rc.Row.SetBounds(0, $rc.Row.Top, $w, 39)
+        $rc.LblName.SetBounds(0, 0, [math]::Max(10, $w1 - 8), 38)
+        $rc.BtnToggle.Location = New-Object System.Drawing.Point(([math]::Max(0, $c2 - 8)), 6)
+        $rc.BtnLimit.Location = New-Object System.Drawing.Point(([math]::Max(0, $c3 - 8)), 6)
+        $rc.LblStatus.SetBounds($c4, 0, $w4, 38)
+    }
+}
+
+function Get-ElementalLimitMenuIndex([int]$limit) {
+    $idx = [array]::IndexOf($script:ElementalLimitValues, $limit)
+    if ($idx -ge 0) { return $idx }
+    return ($script:ElementalLimitChoices.Count - 1)
+}
+
+function Rebuild-MiscRows([bool]$force) {
+    if (-not $script:miscRowsHost -or $script:miscRowsHost.IsDisposed) { return }
+    $sig = (@($script:Accounts | ForEach-Object { "$($_.Name):$(Get-ElementalLimit $_.ElementalLimit)" }) -join ',')
+    if (-not $force -and $sig -eq $script:MiscListSignature) { return }
+    $script:MiscListSignature = $sig
+
+    $hostPnl = $script:miscRowsHost
+    $hostPnl.SuspendLayout()
+    foreach ($old in @($hostPnl.Controls)) { $old.Dispose() }
+    $hostPnl.Controls.Clear()
+    $script:MiscRowControls = @()
+
+    $y = 0
+    $w = [math]::Max(440, $hostPnl.ClientSize.Width)
+    $total = $script:Accounts.Count
+    $idx = 0
+    foreach ($a in $script:Accounts) {
+        $row = New-Object HoverRowPanel
+        $row.SetBounds(0, $y, $w, 39)
+        $row.BaseColor = $script:C.Bg
+        $row.HoverColor = RGB '#101114'
+        $row.BorderBottomColor = RGB '#181a1e'
+        $row.ShowBottomBorder = ($idx -lt ($total - 1))
+
+        $lblName = New-Object CrispLabel
+        $lblName.Font = $script:F.Med12; $lblName.ForeColor = $script:C.Fg
+        $lblName.BackColor = $script:C.Bg; $lblName.TextAlign = 'MiddleLeft'; $lblName.AutoEllipsis = $true
+        $lblName.UseMnemonic = $false; $lblName.Text = $a.Name
+
+        $btnToggle = New-Object StateToggleButton
+        $btnToggle.Font = $script:F.Semi12; $btnToggle.IsOn = (Test-ElementalActive $a.Name); $btnToggle.Size = New-Object System.Drawing.Size(38, 26)
+        $btnToggle.Tag = $a.Name
+        $btnToggle.AccessibleName = "Auto-retry Elemental Rush for $($a.Name)"
+        $btnToggle.Add_Click({ param($s, $e)
+            $nm = [string]$s.Tag
+            $nextOn = -not (Test-ElementalActive $nm)
+            Set-ElementalEnabled $nm $nextOn
+            $s.IsOn = $nextOn; $s.Invalidate()
+            $procsNow = @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue)
+            Sync-ElementalWatch $procsNow
+            Update-MacroSubTabDots
+            Update-MiscStatus
+            Set-BossUi
+            Write-Log "Elemental Rush ($nm): $(if ($nextOn) { 'enabled. Other macros paused while active.' } else { 'stopped.' })"
+        })
+
+        $lim = Get-ElementalLimit $a.ElementalLimit
+        $btnLim = New-ChoiceButton @{
+            Items = $script:ElementalLimitChoices; Index = (Get-ElementalLimitMenuIndex $lim); AccountName = $a.Name; Field = 'ElementalLimit'
+            OnPick = { param($btn, $pickIdx)
+                $acct = Find-Account $btn.Tag.AccountName
+                if (-not $acct) { return }
+                if ($pickIdx -lt $script:ElementalLimitValues.Count) {
+                    $newLim = [int]$script:ElementalLimitValues[$pickIdx]
+                } else {
+                    $custom = Show-ElementalLimitDialog $acct.Name
+                    if ($null -eq $custom) { return }
+                    $newLim = [int]$custom
+                }
+                $acct.ElementalLimit = $newLim
+                $btn.Tag.Index = Get-ElementalLimitMenuIndex $newLim
+                $btn.Text = Format-ElementalLimit $newLim
+                $btn.FitWidth(); $btn.Invalidate()
+                Save-Config
+                Update-MiscStatus
+                $script:MiscListSignature = ''
+            }
+        } $false
+        $btnLim.Text = Format-ElementalLimit $lim
+        $btnLim.FitWidth()
+        $btnLim.Add_Click({ param($s, $e) Show-DarkMenu $s $s.Tag.Items ([int]$s.Tag.Index) })
+
+        $lblStatus = New-Object CrispLabel
+        $lblStatus.Font = $script:F.Reg12; $lblStatus.ForeColor = $script:C.Muted
+        $lblStatus.BackColor = $script:C.Bg; $lblStatus.TextAlign = 'MiddleRight'; $lblStatus.AutoEllipsis = $true
+        $lblStatus.Text = 'Off'
+
+        $row.Controls.AddRange(@($lblName, $btnToggle, $btnLim, $lblStatus))
+        $row.BindHover($lblName); $row.BindHover($btnToggle); $row.BindHover($btnLim); $row.BindHover($lblStatus)
+        $script:MiscRowControls += @{ Name = $a.Name; Row = $row; LblName = $lblName; BtnToggle = $btnToggle; BtnLimit = $btnLim; LblStatus = $lblStatus }
+        $hostPnl.Controls.Add($row)
+        $y += 39
+        $idx++
+    }
+    if ($total -eq 0) {
+        $empty = New-Object CrispLabel
+        $empty.BackColor = $script:C.Bg; $empty.ForeColor = $script:C.Dim; $empty.Font = $script:F.Reg12
+        $empty.Text = 'No saved accounts.'
+        $empty.SetBounds(0, 24, $w, 28); $empty.TextAlign = 'MiddleCenter'
+        $hostPnl.Controls.Add($empty)
+    }
+    $hostPnl.ResumeLayout()
+    Layout-MiscTable
+    Update-MiscStatus
+}
+
+function Update-MiscStatus {
+    if (-not $script:MiscRowControls -or -not $script:MiscRowControls.Count) { return }
+    foreach ($rc in @($script:MiscRowControls)) {
+        if (-not $rc.Row -or $rc.Row.IsDisposed) { continue }
+        $nm = $rc.Name
+        $on = Test-ElementalActive $nm
+        if ($rc.BtnToggle -and -not $rc.BtnToggle.IsDisposed -and $rc.BtnToggle.IsOn -ne $on) {
+            $rc.BtnToggle.IsOn = $on; $rc.BtnToggle.Invalidate()
+        }
+        $st = Get-ElementalState $nm
+        $txt = if ($on -and $script:Cfg.MacrosPaused) { 'Paused (all macros paused)' }
+               elseif ($on -and -not $script:ElementalWatchReady) { 'Watcher unavailable' }
+               elseif ($on -and -not $script:Bindings.ContainsKey($nm)) { 'Game not running' }
+               else { [string]$st.Status }
+        $col = if ($on -and $script:Cfg.MacrosPaused) { $script:C.Amber }
+               elseif ($on -and -not $script:ElementalWatchReady) { $script:C.Red }
+               elseif ($on -and -not $script:Bindings.ContainsKey($nm)) { $script:C.Muted }
+               else {
+                   switch ($st.Color) {
+                       'green' { $script:C.Green }
+                       'amber' { $script:C.Amber }
+                       'red'   { $script:C.Red }
+                       default { $script:C.Muted }
+                   }
+               }
+        if ($rc.LblStatus.Text -cne $txt) { $rc.LblStatus.Text = $txt }
+        if ($rc.LblStatus.ForeColor.ToArgb() -ne $col.ToArgb()) { $rc.LblStatus.ForeColor = $col; $rc.LblStatus.Invalidate() }
     }
 }
 
@@ -6743,9 +7118,9 @@ function Invoke-EditAccount($a) {
     if ($a.Food -ne $r.Food -or $a.FoodType -ne $r.FoodType) { $script:BossNext.Remove("food/account/$old") }
     if ($a.Fps -ne $r.Fps -and $script:Bindings.ContainsKey($old)) { Write-Log "'$($r.Name)': the new Max FPS applies the next time it launches." }
     if ([bool]$a.Mute -ne $r.Mute -and $script:Bindings.ContainsKey($old)) { Write-Log "'$($r.Name)': the new mute setting applies the next time it launches." }
-    foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute', 'Pixelmas') { $a[$k] = $r[$k] }
+    foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute', 'Pixelmas', 'ElementalLimit') { $a[$k] = $r[$k] }
     if ($old -ne $r.Name) {
-        foreach ($tbl in $script:Bindings, $script:Due, $script:Tries, $script:LastActivity, $script:AfkRetryAt, $script:PixelmasState) { if ($tbl.ContainsKey($old)) { $tbl[$r.Name] = $tbl[$old]; $tbl.Remove($old) } }
+        foreach ($tbl in $script:Bindings, $script:Due, $script:Tries, $script:LastActivity, $script:AfkRetryAt, $script:PixelmasState, $script:ElementalActive, $script:ElementalState) { if ($tbl.ContainsKey($old)) { $tbl[$r.Name] = $tbl[$old]; $tbl.Remove($old) } }
         foreach ($kind in 'account/', 'raid/account/', 'food/account/') {
             if ($script:BossNext.ContainsKey("$kind$old")) { $script:BossNext["$kind$($r.Name)"] = $script:BossNext["$kind$old"]; $script:BossNext.Remove("$kind$old") }
         }
@@ -6759,7 +7134,7 @@ function Invoke-EditAccount($a) {
 
 function Invoke-DuplicateAccount($a) {
     if (-not $a) { return }
-    $copy = @{}; foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute') { $copy[$k] = $a[$k] }
+    $copy = @{}; foreach ($k in 'Name', 'Browser', 'Profile', 'Url', 'Rejoin', 'Delay', 'BossRush', 'NewAccount', 'Raid', 'Food', 'FoodType', 'Fps', 'Mute', 'ElementalLimit') { $copy[$k] = $a[$k] }
     $base = "$($a.Name) copy"; $n = $base; $i = 2
     while (Find-Account $n) { $n = "$base $i"; $i++ }
     $copy.Name = $n
@@ -6776,7 +7151,7 @@ function Invoke-RemoveAccounts($names) {
     if ($ans -ne 'Yes') { return }
     foreach ($n in $names) {
         Stop-AccountClient $n
-        foreach ($tbl in $script:Tries, $script:LastActivity, $script:AfkRetryAt, $script:PixelmasState) { $tbl.Remove($n) }
+        foreach ($tbl in $script:Tries, $script:LastActivity, $script:AfkRetryAt, $script:PixelmasState, $script:ElementalActive, $script:ElementalState) { $tbl.Remove($n) }
         foreach ($kind in 'account/', 'raid/account/', 'food/account/') { $script:BossNext.Remove("$kind$n") }
         $a = Find-Account $n; if ($a) { $script:Accounts.Remove($a) }
     }
@@ -7145,10 +7520,14 @@ function Build-Form {
     $script:tabRewards = New-Object SubTabButton
     $script:tabRewards.Text = 'Raid Rewards'; $script:tabRewards.Font = $script:F.Med12; $script:tabRewards.ShowDot = $true; $script:tabRewards.IsActive = $false; $script:tabRewards.Height = 39
     $script:tabRewards.FitWidth(); $script:tabRewards.Location = New-Object System.Drawing.Point(($script:tabPixelmas.Right + 20), 0)
+    $script:tabMisc = New-Object SubTabButton
+    $script:tabMisc.Text = 'Misc'; $script:tabMisc.Font = $script:F.Med12; $script:tabMisc.ShowDot = $true; $script:tabMisc.IsActive = $false; $script:tabMisc.Height = 39
+    $script:tabMisc.FitWidth(); $script:tabMisc.Location = New-Object System.Drawing.Point(($script:tabRewards.Right + 20), 0)
     $script:tabBoss.Add_Click({ Set-AplSubTab 'bossrush' })
     $script:tabFeed.Add_Click({ Set-AplSubTab 'autofeed' })
     $script:tabPixelmas.Add_Click({ Set-AplSubTab 'pixelmas' })
     $script:tabRewards.Add_Click({ Set-AplSubTab 'rewards' })
+    $script:tabMisc.Add_Click({ Set-AplSubTab 'misc' })
 
     $script:chkBoss = New-Toggle 'Auto 1h' ([bool]$script:Cfg.BossRush)
     $script:chkBoss.Visible = $true
@@ -7158,8 +7537,21 @@ function Build-Form {
     $script:chkPixelmas.Visible = $false
     $script:chkRaidWatch = New-Toggle 'Track raids' ([bool]$script:Cfg.RaidWatch)
     $script:chkRaidWatch.Visible = $false
-    $subBar.RightPinControls = [System.Windows.Forms.Control[]]@($script:chkBoss, $script:chkFood, $script:chkPixelmas, $script:chkRaidWatch)
-    $subBar.Controls.AddRange(@($script:tabBoss, $script:tabFeed, $script:tabPixelmas, $script:tabRewards, $script:chkBoss, $script:chkFood, $script:chkPixelmas, $script:chkRaidWatch))
+    $script:btnStopAllElemental = New-GhostBtn 'Stop all' $null $false $false
+    $script:btnStopAllElemental.Height = 24
+    $script:btnStopAllElemental.FitWidth()
+    $script:btnStopAllElemental.Visible = $false
+    $script:btnStopAllElemental.Enabled = $false
+    $script:btnStopAllElemental.Add_Click({
+        Stop-AllElemental 'Stopped'
+        Sync-ElementalWatch @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue)
+        Update-MacroSubTabDots
+        Update-MiscStatus
+        Set-BossUi
+        Write-Log 'Elemental Rush: stopped all accounts.'
+    })
+    $subBar.RightPinControls = [System.Windows.Forms.Control[]]@($script:chkBoss, $script:chkFood, $script:chkPixelmas, $script:chkRaidWatch, $script:btnStopAllElemental)
+    $subBar.Controls.AddRange(@($script:tabBoss, $script:tabFeed, $script:tabPixelmas, $script:tabRewards, $script:tabMisc, $script:chkBoss, $script:chkFood, $script:chkPixelmas, $script:chkRaidWatch, $script:btnStopAllElemental))
 
     $script:lblBoss = New-Object CrispLabel
     $script:lblBoss.Dock = 'Top'; $script:lblBoss.Height = 22; $script:lblBoss.BackColor = $script:C.Bg
@@ -7193,7 +7585,9 @@ function Build-Form {
     $macroSpacer = New-Object System.Windows.Forms.Panel; $macroSpacer.Dock = 'Top'; $macroSpacer.Height = 12; $macroSpacer.BackColor = $script:C.Bg
 
     $script:pnlRewards = Build-RaidRewardsPanel
+    $script:pnlMisc = Build-MiscPanel
 
+    $pgApl.Controls.Add($script:pnlMisc)
     $pgApl.Controls.Add($script:pnlRewards)
     $pgApl.Controls.Add($macroRows)
     $pgApl.Controls.Add($macroHeader)
@@ -7349,7 +7743,8 @@ function Build-Form {
         @($script:chkTray, 'Minimize to the tray'), @($script:chkWin, 'Start with Windows'), @($script:chkBoss, 'Auto Boss Rush every hour'),
         @($script:chkFood, 'Auto Feed: keep each account on its own food. Turning it on checks everyone now'),
         @($script:chkPixelmas, 'Pixelmas event: solo the Krampus raid on Blizzard. Turning it on checks everyone now'),
-        @($script:chkRaidWatch, 'Track raid rewards from open games'))
+        @($script:chkRaidWatch, 'Track raid rewards from open games'),
+        @($script:btnStopAllElemental, 'Stop Elemental Rush auto-retry on every account'))
     foreach ($h in $hints) { $script:Tips.SetToolTip($h[0], $h[1]) }
 
     # ---- actions
@@ -7516,6 +7911,25 @@ function Build-Form {
     })
     $script:timer = $timer
 
+    $elementalTimer = New-Object System.Windows.Forms.Timer
+    $elementalTimer.Interval = 500
+    $elementalTimer.Add_Tick({
+        if ([UiAnimator]::IsVSyncActive -or $script:InTick -or $script:Boss.Running -or $script:IsPreview) { return }
+        if (-not (Test-AnyElementalActive)) { $script:elementalTimer.Stop(); return }
+        if (-not ('ElementalWatch' -as [type]) -or -not [ElementalWatch]::HasPending()) { return }
+        $script:InTick = $true
+        try {
+            $procsNow = @(Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue)
+            Update-ElementalSchedule $procsNow
+            Update-MiscStatus
+        } catch {
+            Write-Log "Elemental Rush error: $($_.Exception.Message)"
+        } finally {
+            $script:InTick = $false
+        }
+    })
+    $script:elementalTimer = $elementalTimer
+
     $form.Add_FormClosing({ param($s, $e)
         if (-not $script:IsSnapshot -and -not $script:IsPreview -and -not $script:UpdatingRestart -and $e.CloseReason -ne 'WindowsShutDown' -and ($script:Bindings.Count -gt 0 -or $script:Due.Count -gt 0)) {
             $ans = [System.Windows.Forms.MessageBox]::Show("Accounts are running. Closing the manager turns off the multi-instance lock and auto-rejoin (the Roblox clients themselves keep running).`n`nClose anyway?",
@@ -7523,6 +7937,8 @@ function Build-Form {
             if ($ans -ne 'Yes') { $e.Cancel = $true; return }
         }
         Stop-UpdateJob
+        Stop-ElementalWatch
+        if ($script:elementalTimer) { $script:elementalTimer.Dispose() }
         Stop-RaidViewWatch
         Clear-RaidIconCache
         Cleanup-RaidViewSnapshot
@@ -7620,6 +8036,8 @@ try {
         Save-FormSnapshot (Join-Path $SnapshotDir '09_macro_rewards.png')
         Set-RaidViewMode 'kept'; Wait-Pump 420
         Save-FormSnapshot (Join-Path $SnapshotDir '10_macro_rewards_kept.png')
+        Set-AplSubTab 'misc'; Wait-Pump 420
+        Save-FormSnapshot (Join-Path $SnapshotDir '11_macro_misc.png')
         Set-ActivePage 'logs'; Wait-Pump 420
         Save-FormSnapshot (Join-Path $SnapshotDir '05_log.png')
         Set-ActivePage 'settings'; Wait-Pump 420

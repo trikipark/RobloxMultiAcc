@@ -13,6 +13,7 @@ A small Windows GUI (PowerShell) for running more than one Roblox client at once
 - If the game page opens but Roblox doesn't start, it refreshes the page (F5) after 12 s, up to twice.
 - **Auto Boss Rush (1h)** checks each selected account separately and starts a ready rush with AutoHotkey v2.
 - **Pixelmas** (limited event) has its own tab on the **Anime Pixel Legend** page and solos the Krampus raid on Blizzard for the accounts you choose.
+- **Misc > Elemental Rush** watches accounts you start in Elemental Rush and clicks **Try Again** on Victory or Defeated popups until out of keys or a win limit is reached.
 - **Raid Rewards** tab on the **Anime Pixel Legend** page tracks what your accounts won in raids right inside the manager (with `Last hour` / `Last 24h` / `Last 7d`, account filter, and **Kept** / **Kept log** views).
 - **Raid rewards on Telegram**: optional. Links your PC to the Pixel Prices bot, which shows what your accounts won in raids.
 - **Auto Feed** keeps each account on the food you choose, topping it up or replacing a different one.
@@ -51,7 +52,7 @@ To tile existing games on the primary screen without restarting the manager, dou
 
 ## Pause macros
 
-Click the pause icon in the title bar (**Pause all macros**), on any page, to stop Boss Rush, raids, Auto Feed, Pixelmas and Anti-AFK. A macro that is clicking stops right away. The icon turns into a play icon (**Unpause all macros**); click it to continue.
+Click the pause icon in the title bar (**Pause all macros**), on any page, to stop Boss Rush, raids, Auto Feed, Pixelmas, Elemental Rush and Anti-AFK. A macro that is clicking stops right away. The icon turns into a play icon (**Unpause all macros**); click it to continue.
 
 - Timers keep counting, so anything that came due starts soon after you resume.
 - Launching, auto-rejoin and Multi-instance carry on. Automatic tiling waits until you resume.
@@ -115,6 +116,20 @@ The worker opens **Pixelmas > Raid**, presses the right arrow until **Blizzard**
 - Windows that are not linked to an account join too. They show up in the log, not on the tab.
 
 When the event ends, turn **Auto raid** off.
+
+## Elemental Rush (Misc)
+
+Open **Anime Pixel Legend > Misc** to auto-retry Elemental Rush runs you start yourself. Needs AutoHotkey v2, like Boss Rush.
+
+1. Start Elemental Rush inside Roblox on each account you want to farm.
+2. In the **Misc** tab, optionally set **Stop after** (`Until out of keys`, `5`/`10`/`25`/`50`/`100 wins`, or `Custom...`).
+3. Turn on **Auto-retry** for those accounts.
+
+The manager watches only those accounts passively and clicks **Try Again** whenever a **VICTORY!** or **DEFEATED...** popup appears.
+
+- Because the retry popup closes automatically after a short countdown, **all other macros pause** (Boss Rush, raids, Auto Feed, Pixelmas, and Anti-AFK) while any account has Elemental Rush enabled, and resume once every active account stops.
+- When an account runs out of keys or reaches its win limit, **Auto-retry** turns off for that account and leaves the **VICTORY!** popup open.
+- **Auto-retry** always starts off when the manager opens so keys are never spent by accident. The **Stop after** limit is saved per account.
 
 ## Raid Rewards (in the manager)
 
@@ -202,6 +217,7 @@ Run these commands from the extracted repository in Windows PowerShell. All test
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BossSchedule.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Raids.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Pixelmas.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ElementalRush.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Food.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-FpsCap.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Mute.ps1
@@ -227,6 +243,7 @@ For a live check, start with one account in Infinite, set its raid and enable au
 - `MacrosPaused` (default `false`) is the pause icon in the title bar.
 - `ClientLinks` remembers which open game belongs to which account (process ID plus start time), so a restarted manager links them again.
 - `Pixelmas` (default `false`) is the Auto raid switch on the Pixelmas tab. Each account's own `Pixelmas` (default `true`) says whether it joins.
+- Each account's `ElementalLimit` is its **Misc > Elemental Rush** win limit (0 = until out of keys). Auto-retry itself always starts off when the manager opens.
 - `RaidWatch` (default `false`) is the **Track raids** switch on the **Raid Rewards** tab. `RaidAlerts` (`best`, `mythic` or `off`, default `best`) controls its desktop notifications and rare-drop log entries.
 - Each account's `Fps` is its Max FPS (0 = Roblox setting). `FpsOriginal` is your own Roblox setting, saved so it can be put back.
 - Each account's `Mute` (`true`/`false`) starts it silent. `VolumeOriginal` is your own Roblox volume, saved so it can be put back.
